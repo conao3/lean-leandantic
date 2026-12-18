@@ -10,7 +10,9 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def check_axioms(lines: list[str]) -> None:
     declarations = 0
-    for line in lines:
+    # Lean wraps long axiom lists after commas. Rejoin those continuations
+    # before validating the complete record against the allowlist.
+    for line in re.sub(r",\n[ \t]+", ", ", "".join(lines)).splitlines():
         match = re.fullmatch(r"'.+' depends on axioms: \[(.*)\]", line.rstrip())
         if match:
             declarations += 1
@@ -31,6 +33,7 @@ def check_blocks(readme: Path) -> None:
     text = readme.read_text(encoding="utf-8")
     markers = {
         "quickstart": ("lean", ROOT / "ReadmeDemo.lean"),
+        "stay": ("lean", ROOT / "Examples/Stay.lean"),
         "local-dependency": ("toml", ROOT / "scripts/consumer/lakefile.toml"),
         "local-consumer": ("lean", ROOT / "scripts/consumer/Consumer.lean"),
     }

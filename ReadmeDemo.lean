@@ -1,14 +1,17 @@
 import Leandantic
 open Leandantic
+open scoped Leandantic.Syntax
 
-leandantic_model User (derive := true) where
-  name : String
-  age : Codec.nat.atLeast 18
+model User (derive := true) where
+  name : String (minLength := 1)
+  age : Nat (ge := 18) (le := 120)
   admin : Bool := false
 
-#eval User.validateJson "{\"name\":\"Ada\",\"age\":36}"
+#eval User.validateJson r#"{"name":"Ada","age":"36"}"#
 -- Except.ok { name := "Ada", age := 36, admin := false }
 
-example (u : User) : 18 ≤ u.age.val := u.age.property
-example (u : User) : User.validate u.dumpJsonValue = .ok u :=
-  User.validate_dumpJsonValue u
+example (u : User) : 18 ≤ u.age.val ∧ u.age.val ≤ 120 := u.age.property
+
+example (u : User) {s : String} (h : Model.dumpVerified? u = some s) :
+    VerifiedJson.validateVerified s = .ok u :=
+  Model.validateVerified_dumpVerified u h
