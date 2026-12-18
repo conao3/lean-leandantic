@@ -113,3 +113,5 @@ example : codec_type% (Codec.nat.atLeast 1) := field_default% (0)
 example : Codec.LawfulStrict (Codec.stringMap Codec.decimal) := inferInstance
 example : Codec.Lawful Codec.dateTime := inferInstance
 example : Codec.LawfulStrict Codec.uuid := inferInstance
+
+#print axioms Codec.decodeEntries_eq_impl

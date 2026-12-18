@@ -18,6 +18,10 @@ structure JsonLimits where
   maxDepth : Nat := 128
   /-- Maximum magnitude of a number's decimal exponent (`1e400`, `1e-400` are allowed). -/
   maxExponent : Nat := 400
+  /-- Maximum UTF-8 bytes, including quotes, escapes, and whitespace. -/
+  maxBytes : Nat := 8 * 1024 * 1024
+  /-- Maximum digits in the integer and fractional parts of one numeric token. -/
+  maxMantissaDigits : Nat := 4096
   deriving Repr, Inhabited
 
 namespace JsonLimits
@@ -29,6 +33,8 @@ def limitError (code : ErrorCode) (msg : String) : Option ErrorDetail :=
 /-- Scan raw JSON text; `some e` describes the first limit exceeded. The error never
 contains the input, only the character offset. -/
 def scan (lim : JsonLimits) (s : String) : Option ErrorDetail := Id.run do
+  if s.utf8ByteSize > lim.maxBytes then
+    return limitError .jsonTooLarge s!"JSON text exceeds {lim.maxBytes} UTF-8 bytes"
   let mut inStr := false
   let mut esc := false
   let mut depth := 0
@@ -36,14 +42,14 @@ def scan (lim : JsonLimits) (s : String) : Option ErrorDetail := Id.run do
   let mut inExp := false
   let mut expStart := false
   let mut expVal := 0
+  let mut mantissaDigits := 0
   let mut off := 0
-  for c in s.toList do
+  for c in s do
     off := off + 1
     if inStr then
       if esc then esc := false
       else if c == '\\' then esc := true
       else if c == '"' then inStr := false
-      prevDigit := false
       continue
     if inExp then
       if c.isDigit then
@@ -58,6 +64,13 @@ def scan (lim : JsonLimits) (s : String) : Option ErrorDetail := Id.run do
         continue
       else
         inExp := false
+    if c.isDigit then
+      mantissaDigits := mantissaDigits + 1
+      if mantissaDigits > lim.maxMantissaDigits then
+        return limitError .jsonMantissaTooLarge
+          s!"JSON number mantissa exceeds {lim.maxMantissaDigits} digits (at offset {off - 1})"
+    else if c != '.' then
+      mantissaDigits := 0
     if c == '"' then inStr := true
     else if c == '[' || c == '{' then
       depth := depth + 1

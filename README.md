@@ -203,20 +203,24 @@ show `loc`, `code` and `msg` only; the offending `input` is kept on each
 `e.toJson (withInput := true)`. Nested models and lists report precise locations such
 as `members[1].age` or `tags[1]`, using aliased wire keys whenever aliases are configured.
 
-## Untrusted input: limits and error display
+## Untrusted input: limits, duplicate keys, and error display
 
-`T.validateJson s` is `T.validateJsonWith {} s`. Before `Lean.Json.parse` runs, one linear scan
-of the text checks `JsonLimits` (tracking string literals and backslash escapes):
+Before parsing, JSON text is limited to 8 MiB of UTF-8, depth 128, 4,096 mantissa
+digits per number (both integer and fractional parts), and exponent magnitude 400
+by default. Override these with T.validateJsonWith and a JsonLimits record. The
+guard walks the string without building a list of characters. Quoted content
+doesn't count toward the numeric or nesting limits.
 
-| Limit (`JsonLimits` field) | Default | Error code (loc `<root>`) |
-|---|---|---|
-| `maxDepth`: nesting of `[` / `{` | 128 | `json_too_deep` |
-| `maxExponent`: magnitude of a number's exponent, `1e400` and `1e-400` still pass | 400 | `json_exponent_too_large` |
+By default Lean keeps the last occurrence of a repeated object key. To reject
+duplicates, use T.validateJsonWithOptions { rejectDuplicateKeys := true }.
+This works inside arrays and nested objects, and treats escaped spellings of
+the same key as duplicates. The first duplicate is reported at its key path.
+The limit and parse-error responses never retain or echo the original text.
 
-Pass custom limits with `T.validateJsonWith { maxDepth := 32 } s`. Limit errors give the character
-offset, never the text. Syntax errors produce `json_invalid` at `<root>` with a fixed message.
-For direct `Lean.Json` values, `Codec.nat` rejects huge negative exponents without computing `10 ^ e`.
-Long lists use a tail-recursive decoder (`@[csimp]`, proved equal to `decodeList`).
+ErrorDetail.loc is the structured path. renderPath preserves simple names such
+as members[1].age; ambiguous keys use quotes, e.g. map["a.b"][1]. The
+ErrorDetail.pointer accessor returns an RFC 6901 JSON Pointer independently
+of the human display. ErrorDetail.toJson keeps its existing field structure.
 
 ## Proofs and string-level round-trip boundary
 

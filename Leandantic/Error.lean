@@ -24,13 +24,41 @@ def PathSeg.toJson : PathSeg → Json
   | .key k => .str k
   | .index i => .num (JsonNumber.fromNat i)
 
-/-- Render a path as `members[1].age`. The empty path renders as `<root>`. -/
+private def unsafePathChar (c : Char) : Bool :=
+  let n := c.toNat
+  n < 0x20 || (0x7F ≤ n && n ≤ 0x9F) || n == 0x061C ||
+    (0x200E ≤ n && n ≤ 0x200F) || (0x2028 ≤ n && n ≤ 0x202E) ||
+    (0x2066 ≤ n && n ≤ 0x2069)
+
+private def escapePathKey (k : String) : String :=
+  k.foldl (fun acc c =>
+    if c == '"' then acc ++ "\\\""
+    else if c == '\\' then acc ++ "\\\\"
+    else if unsafePathChar c then
+      let hex := fun n => Char.ofNat (if n < 10 then 48 + n else 87 + n)
+      let n := c.toNat
+      acc ++ "\\u" ++ String.ofList [hex (n / 4096), hex (n / 256 % 16), hex (n / 16 % 16), hex (n % 16)]
+    else acc.push c) ""
+
+/-- Simple keys use dot notation; special keys are quoted, e.g. `map["a.b"][1]`.
+The empty path is `<root>`, distinct from a key of that spelling. -/
 def renderPath (p : Path) : String :=
   if p.isEmpty then "<root>" else
   p.foldl (init := "") fun acc s =>
     match s with
-    | .key k => if acc.isEmpty then k else acc ++ "." ++ k
+    | .key k =>
+      if k.isEmpty || k == "<root>" || k.any (fun c => unsafePathChar c || ".[]\\\"".contains c)
+      then acc ++ "[\"" ++ escapePathKey k ++ "\"]"
+      else if acc.isEmpty then k else acc ++ "." ++ k
     | .index i => acc ++ "[" ++ toString i ++ "]"
+
+/-- RFC 6901 JSON Pointer in string form, not URI-fragment form.
+The root is the empty string, and an empty key renders as `/`. -/
+def renderPointer (p : Path) : String :=
+  p.foldl (init := "") fun acc s =>
+    acc ++ "/" ++ match s with
+    | .index i => toString i
+    | .key k => (k.replace "~" "~0").replace "/" "~1"
 
 /-- Machine-readable error codes (names follow Pydantic where one exists). -/
 inductive ErrorCode where
@@ -49,6 +77,9 @@ inductive ErrorCode where
   | stringTooLong
   | jsonTooDeep
   | jsonExponentTooLarge
+  | jsonTooLarge
+  | jsonMantissaTooLarge
+  | jsonDuplicateKey
   | extraForbidden
   | valueError
   | custom (name : String)
@@ -70,6 +101,9 @@ def ErrorCode.toString : ErrorCode → String
   | .stringTooLong => "string_too_long"
   | .jsonTooDeep => "json_too_deep"
   | .jsonExponentTooLarge => "json_exponent_too_large"
+  | .jsonTooLarge => "json_too_large"
+  | .jsonMantissaTooLarge => "json_mantissa_too_large"
+  | .jsonDuplicateKey => "json_duplicate_key"
   | .extraForbidden => "extra_forbidden"
   | .valueError => "value_error"
   | .custom n => n

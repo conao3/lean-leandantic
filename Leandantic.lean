@@ -1,5 +1,6 @@
 import Leandantic.Error
 import Leandantic.Limits
+import Leandantic.JsonInput
 import Leandantic.Validated
 import Leandantic.JsonSchema
 import Leandantic.Codec

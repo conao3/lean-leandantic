@@ -1,5 +1,5 @@
 import Leandantic.Object
-import Leandantic.Limits
+import Leandantic.JsonInput
 import Std.Data.TreeMap.Raw.Lemmas
 import Std.Data.TreeMap.Raw.WF
 
@@ -72,18 +72,18 @@ def dumpJsonValue (a : α) : Json := Json.mkObj ((schema (α := α)).encode a)
 /-- Validate a `Lean.Json` value, collecting every error. -/
 def validate (j : Json) : Except ValidationError α := (decodeAt #[] j).toExcept (name α)
 
-/-- Parse and validate a JSON string under explicit input limits (see `JsonLimits`).
-The text is scanned for over-deep nesting and extreme exponents *before* `Json.parse`
-runs; syntax errors are reported without echoing any of the input. -/
+private def validateParsed (j : Except ErrorDetail Json) : Except ValidationError α :=
+  match j with
+  | .ok j => validate j
+  | .error e => .error { title := name α, errors := #[e] }
+
+/-- Parse and validate JSON text under explicit input limits. -/
 def validateJsonWith (lim : JsonLimits) (s : String) : Except ValidationError α :=
-  match lim.scan s with
-  | some d => .error { title := name α, errors := #[d] }
-  | none =>
-    match Json.parse s with
-    | .ok j => validate j
-    | .error _ =>
-      let d : ErrorDetail := { loc := #[], code := .jsonInvalid, msg := "Invalid JSON: syntax error" }
-      .error { title := name α, errors := #[d] }
+  validateParsed (lim.parse s)
+
+/-- Parse and validate JSON text with limits and optional duplicate-key rejection. -/
+def validateJsonWithOptions (opts : JsonInputOptions) (s : String) : Except ValidationError α :=
+  validateParsed (opts.parse s)
 
 /-- Parse and validate a JSON string with the default `JsonLimits`, collecting every error. -/
 def validateJson (s : String) : Except ValidationError α := validateJsonWith {} s
@@ -321,7 +321,7 @@ theorem validateJsonWith_dumpJson_of (lim : JsonLimits) (a : α)
     (hlim : lim.scan (dumpJson a) = none)
     (hparse : Json.parse (dumpJson a) = .ok (dumpJsonValue a)) :
     validateJsonWith lim (dumpJson a) = .ok a := by
-  simp only [validateJsonWith, hlim, hparse, validate_dumpJsonValue]
+  simp only [validateJsonWith, validateParsed, JsonLimits.parse, hlim, hparse, Except.mapError, validate_dumpJsonValue]
 
 theorem validateJson_dumpJson_of (a : α)
     (hlim : ({} : JsonLimits).scan (dumpJson a) = none)
@@ -372,6 +372,9 @@ macro "derive_leandantic " t:ident : command => do
     def $(mk `validateJsonWith) (lim : Leandantic.JsonLimits) (s : String) :
         Except Leandantic.ValidationError $t :=
       Leandantic.Model.validateJsonWith lim s
+    def $(mk `validateJsonWithOptions) (opts : Leandantic.JsonInputOptions) (s : String) :
+        Except Leandantic.ValidationError $t :=
+      Leandantic.Model.validateJsonWithOptions opts s
     def $(mk `dumpJsonValue) (a : $t) : Lean.Json := Leandantic.Model.dumpJsonValue a
     def $(mk `dumpJson) (a : $t) : String := Leandantic.Model.dumpJson a
     def $(mk `jsonSchema) : Lean.Json := Leandantic.Model.jsonSchema (α := $t)

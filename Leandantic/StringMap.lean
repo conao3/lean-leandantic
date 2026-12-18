@@ -40,10 +40,39 @@ private def decodeEntries (c : Codec α) (p : Path) : List (String × Json) → 
   | (k, j) :: xs => Validated.map2 (fun a rest => (k,a) :: rest)
       (c.decode (p.push (.key k)) j) (decodeEntries c p xs)
 
+-- The compiler uses the tail-recursive traversal; the original decoder is the specification.
+private def decodeEntriesTR (c : Codec α) (p : Path) :
+    List (String × Json) → Validated (Array (String × α)) → Validated (List (String × α))
+  | [], .ok vs => .ok vs.toList
+  | [], .err es => .err es
+  | (k,j) :: xs, acc =>
+    decodeEntriesTR c p xs (stepAcc acc ((c.decode (p.push (.key k)) j).map (k, ·)))
+
+private theorem decodeEntriesTR_eq (c : Codec α) (p : Path) :
+    ∀ (xs : List (String × Json)) (acc : Validated (Array (String × α))),
+      decodeEntriesTR c p xs acc = finishAcc acc (decodeEntries c p xs)
+  | [], acc => by cases acc <;> simp [decodeEntriesTR, decodeEntries, finishAcc]
+  | (k,j) :: xs, acc => by
+    rw [decodeEntriesTR, decodeEntriesTR_eq c p xs]
+    simp only [decodeEntries]
+    generalize c.decode (p.push (.key k)) j = d
+    generalize decodeEntries c p xs = r
+    cases acc <;> cases d <;> cases r <;>
+      simp [stepAcc, finishAcc, Validated.map2, Validated.map, Validated.seq, Array.append_assoc]
+
+private def decodeEntriesImpl (c : Codec α) (p : Path) (xs : List (String × Json)) :=
+  decodeEntriesTR c p xs (.ok #[])
+
+@[csimp] theorem decodeEntries_eq_impl : @decodeEntries = @decodeEntriesImpl := by
+  funext α c p xs
+  rw [decodeEntriesImpl, decodeEntriesTR_eq]
+  generalize decodeEntries c p xs = r
+  cases r <;> simp [finishAcc]
+
 -- Check only neighbouring keys; transitivity supplies the erased Pairwise proof.
 private def orderedFrom (prev : String) : List (String × α) → Bool
   | [] => true
-  | (k,_) :: rest => decide (prev < k) && orderedFrom k rest
+  | (k,_) :: rest => if prev < k then orderedFrom k rest else false
 
 private def ordered : List (String × α) → Bool
   | [] => true
@@ -57,9 +86,12 @@ private theorem ordered_iff (xs : List (String × α)) :
     cases xs with
     | nil => simp [ordered, orderedFrom]
     | cons y ys =>
-      change (decide (x.1 < y.1) && orderedFrom y.1 ys) = true ↔ _
+      change (if x.1 < y.1 then orderedFrom y.1 ys else false) = true ↔ _
       change orderedFrom y.1 ys = true ↔ _ at ih
-      rw [Bool.and_eq_true, decide_eq_true_eq, ih]
+      have hif : (if x.1 < y.1 then orderedFrom y.1 ys else false) = true ↔
+          x.1 < y.1 ∧ orderedFrom y.1 ys = true := by
+        by_cases h : x.1 < y.1 <;> simp [h]
+      rw [hif, ih]
       constructor
       · rintro ⟨hxy, tail⟩
         apply List.pairwise_cons.mpr
