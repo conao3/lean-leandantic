@@ -227,6 +227,123 @@ def main : IO UInt32 := do
     (match (Codec.list Codec.nat).decode #[] good with
       | .ok l => l.length == n && l.head? == some 0 && l.getLast? == some (n - 1) | .err _ => false)
 
+  IO.println "== aliases (Account) =="
+  match Account.validateJson "{\"first_name\":\"Ada\",\"last_name\":\"Lovelace\",\"age_years\":\"36\",\"extra\":1}" with
+  | .ok a =>
+    check ref "alias: decoded fields from aliased JSON keys"
+      (a.firstName.val == "Ada" && a.lastName.val == "Lovelace" && a.age.val == 36 && a.active == true && a.nickname == none)
+    check ref "alias: dumpJson emits aliased keys and strips unknown key"
+      (a.dumpJson == "{\"age_years\":36,\"first_name\":\"Ada\",\"is_active\":true,\"last_name\":\"Lovelace\",\"nick_name\":null}")
+    check ref "alias: string round trip"
+      (match Account.validateJson a.dumpJson with | .ok a' => a'.dumpJson == a.dumpJson | .error _ => false)
+  | .error e =>
+    IO.println s!"  unexpected error: {e}"
+    check ref "alias: valid account accepted" false
+  match Account.validateJson "{\"firstName\":\"Ada\",\"last_name\":\"\",\"age_years\":12}" with
+  | .error e =>
+    check ref "alias: Lean field name does not match aliased key; error paths use wire aliases"
+      (e.errors.toList.map (fun d => renderPath d.loc) == ["first_name", "last_name", "age_years"] &&
+       e.errors.toList.map (·.code.toString) == ["missing", "string_too_short", "greater_than_equal"])
+  | .ok _ => check ref "alias: invalid account rejected" false
+
+  IO.println "== opt-in strict mode and extra := .forbid (StrictConfig) =="
+  match StrictConfig.validateJson "{\"listen_port\":8080,\"host\":\"localhost\"}" with
+  | .ok cfg =>
+    check ref "strict: exact int and default bool accepted"
+      (cfg.port.val == 8080 && cfg.debug == false && cfg.host.val == "localhost")
+    check ref "strict: string round trip"
+      (match StrictConfig.validateJson cfg.dumpJson with | .ok c' => c'.dumpJson == cfg.dumpJson | .error _ => false)
+  | .error e =>
+    IO.println s!"  unexpected error: {e}"
+    check ref "strict: valid config accepted" false
+  check ref "strict: stringified nat rejected with nat_type"
+    (codesOf (StrictConfig.validateJson "{\"listen_port\":\"8080\",\"host\":\"localhost\"}") == ["nat_type"])
+  check ref "strict: float-formatted 8080.0 rejected with nat_type"
+    (codesOf (StrictConfig.validateJson "{\"listen_port\":8080.0,\"host\":\"localhost\"}") == ["nat_type"])
+  check ref "strict: stringified bool rejected with bool_type"
+    (codesOf (StrictConfig.validateJson "{\"listen_port\":8080,\"debug_mode\":\"true\",\"host\":\"localhost\"}") == ["bool_type"])
+  match StrictConfig.validateJson "{\"listen_port\":8080,\"host\":\"localhost\",\"unknown_key\":123}" with
+  | .error e =>
+    check ref "extra := .forbid: unknown key rejected with extra_forbidden at key path"
+      (e.errors.toList.map (fun d => renderPath d.loc) == ["unknown_key"] &&
+       e.errors.toList.map (·.code.toString) == ["extra_forbidden"])
+  | .ok _ => check ref "extra := .forbid: unknown key rejected" false
+  match StrictConfig.validateJson "{\"listen_port\":\"8080\",\"host\":\"\",\"rogue\":1}" with
+  | .error e =>
+    check ref "extra := .forbid: aggregates field errors and extra_forbidden together"
+      (e.errors.toList.map (·.code.toString) == ["nat_type", "string_too_short", "extra_forbidden"])
+  | .ok _ => check ref "extra := .forbid: combined errors rejected" false
+
+  IO.println "== cross-field validation (Booking) =="
+  match Booking.validateJson "{\"check_in\":10,\"check_out\":15,\"guests\":2}" with
+  | .ok b =>
+    check ref "cross-field: valid range accepted"
+      (b.checkIn == 10 && b.checkOut == 15 && b.guests.val == 2 && b.note == none)
+    check ref "cross-field: valid booking round trips"
+      (match Booking.validateJson b.dumpJson with | .ok b' => b'.dumpJson == b.dumpJson | .error _ => false)
+  | .error e =>
+    IO.println s!"  unexpected error: {e}"
+    check ref "cross-field: valid booking accepted" false
+  match Booking.validateJson "{\"check_in\":15,\"check_out\":10,\"guests\":2}" with
+  | .error e =>
+    check ref "cross-field: invalid range rejected with custom code at root"
+      (e.errors.toList.map (·.code.toString) == ["invalid_range"] &&
+       e.errors.toList.map (fun d => renderPath d.loc) == ["<root>"])
+  | .ok _ => check ref "cross-field: invalid range rejected" false
+  match Booking.validateJson "{\"check_in\":10,\"check_out\":10,\"guests\":0,\"extra\":1}" with
+  | .error e =>
+    check ref "cross-field: field and extra errors reported when field decoding fails"
+      (e.errors.toList.map (·.code.toString) == ["greater_than_equal", "extra_forbidden"])
+  | .ok _ => check ref "cross-field: invalid guests + extra rejected" false
+
+  IO.println "== JSON Schema generation =="
+  let resSchema := Reservation.jsonSchema
+  let jEq (r : Except String Lean.Json) (expected : Lean.Json) : Bool :=
+    match r with | .ok j => j.compress == expected.compress | .error _ => false
+  check ref "schema: Draft 2020-12 $schema, title, type=object, additionalProperties=false"
+    (jEq (resSchema.getObjVal? "$schema") (.str JsonSchema.draft202012) &&
+     jEq (resSchema.getObjVal? "title") (.str "Reservation") &&
+     jEq (resSchema.getObjVal? "type") (.str "object") &&
+     jEq (resSchema.getObjVal? "additionalProperties") (.bool false))
+  check ref "schema: required includes aliased required keys and excludes defaulted tags"
+    (jEq (resSchema.getObjVal? "required")
+      (.arr #[.str "reservation_id", .str "account", .str "config", .str "items"]))
+  let resProps := resSchema.getObjVal? "properties"
+  check ref "schema: aliased property reservation_id has integer + minimum 1"
+    (jEq (resProps.bind (·.getObjVal? "reservation_id"))
+      (Lean.Json.mkObj [("type", .str "integer"), ("minimum", .num (Lean.JsonNumber.fromNat 1))]))
+  check ref "schema: defaulted tags property has array type + default []"
+    (jEq ((resProps.bind (·.getObjVal? "tags")).bind (·.getObjVal? "default")) (.arr #[]))
+  check ref "schema: nested account property is an object with aliased first_name minLength 1"
+    (jEq (((resProps.bind (·.getObjVal? "account")).bind (·.getObjVal? "properties")).bind (·.getObjVal? "first_name"))
+      (Lean.Json.mkObj [("type", .str "string"), ("minLength", .num (Lean.JsonNumber.fromNat 1))]))
+  check ref "schema: nested config property has additionalProperties=false and maximum 65535 on listen_port"
+    (jEq ((resProps.bind (·.getObjVal? "config")).bind (·.getObjVal? "additionalProperties")) (.bool false) &&
+     jEq ((((resProps.bind (·.getObjVal? "config")).bind (·.getObjVal? "properties")).bind (·.getObjVal? "listen_port")).bind (·.getObjVal? "maximum"))
+       (.num (Lean.JsonNumber.fromNat 65535)))
+  check ref "schema: nested items array has Item object schema"
+    (jEq (((resProps.bind (·.getObjVal? "items")).bind (·.getObjVal? "items")).bind (·.getObjVal? "title"))
+      (.str "Item"))
+  check ref "schema: default extra := .ignore sets additionalProperties=true"
+    (jEq (Account.jsonSchema.getObjVal? "additionalProperties") (.bool true))
+
+  IO.println "== verified JSON string round-trip subset =="
+  let samplePerson : Person :=
+    { name := "Alice \"A\"\n\\tab\t1", age := ⟨29, by decide⟩, email := some "a@b.c", admin := true }
+  let printed := VerifiedJson.print samplePerson.toVJson
+  check ref "verified json: parse (print v) = some v with escapes"
+    (match VerifiedJson.parse printed with
+      | some v => v.toJson.compress == samplePerson.toVJson.toJson.compress
+      | none => false)
+  check ref "verified json: validateVerified round-trips Person"
+    (match VerifiedJson.validateVerified (α := Person) printed with
+      | .ok p => p.dumpJson == samplePerson.dumpJson
+      | .error _ => false)
+  check ref "verified json: Lean.Json.parse agrees with verified printer"
+    (match Person.validateJson printed with
+      | .ok p => p.dumpJson == samplePerson.dumpJson
+      | .error _ => false)
+
   let s ← ref.get
   IO.println s!"\n{s.passed} passed, {s.failed} failed"
   return if s.failed == 0 then 0 else 1

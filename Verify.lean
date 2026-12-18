@@ -58,3 +58,36 @@ theorem verify_order_lawful : LawfulModel Shop.Order := inferInstance
 #check @Shop.Order.validate_ignores_unknown
 #print axioms Leandantic.Codec.decodeListTR_eq
 #print axioms Leandantic.Codec.decodeList_eq_impl
+
+-- new validation features, JSON Schema, and verified string round-trip theorems
+theorem verify_account_lawful : LawfulModel Account := inferInstance
+theorem verify_strict_config_lawful : LawfulModel StrictConfig := inferInstance
+theorem verify_reservation_lawful : LawfulModel Reservation := inferInstance
+#print axioms verify_account_lawful
+#print axioms verify_strict_config_lawful
+#print axioms verify_reservation_lawful
+#print axioms Account.keys_are_aliases
+#print axioms StrictConfig.validate_dumpJsonValue
+#print axioms StrictConfig.validate_rejects_unknown
+#print axioms Booking.validate_checks_ok
+#print axioms Booking.validate_range
+#print axioms Booking.validate_dumpJsonValue_of_valid
+#print axioms Booking.roundtrip_of_valid
+#print axioms Booking.validate_rejects_unknown
+#print axioms Leandantic.Model.validate_rejects_unknown
+#print axioms Leandantic.Model.validateJsonWith_dumpJson_of
+#print axioms Leandantic.VerifiedJson.parseStringChars_printStringChars
+#print axioms Leandantic.VerifiedJson.parseNatChars_printNatChars
+#print axioms Leandantic.VerifiedJson.parse_print
+#print axioms Leandantic.VerifiedJson.parseJson_print
+#print axioms Leandantic.VerifiedJson.validateVerified_of_dumpJsonValue
+#print axioms Person.validateVerified_roundtrip
+
+-- Compile-time alias collision check: duplicate JSON keys are rejected at macro expansion time.
+/--
+error: leandantic_model: duplicate JSON key "name" (collision between fields `first` and `second`)
+-/
+#guard_msgs in
+leandantic_model DuplicateAliasTest where
+  first  as "name" : Codec.string
+  second as "name" : Codec.string

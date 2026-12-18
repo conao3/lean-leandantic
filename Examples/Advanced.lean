@@ -1,0 +1,95 @@
+import Leandantic
+import Examples.DSL
+
+/-!
+# Advanced examples: aliases, strict/extra policies, cross-field checks, JSON Schema, verified strings
+-/
+
+open Leandantic
+
+/-- Aliased wire keys with defaults and bounds. -/
+leandantic_model Account where
+  firstName as "first_name"    : Codec.string.minLength 1
+  lastName  as "last_name"     : Codec.string.minLength 1
+  age       as "age_years"     : Codec.nat.atLeast 18
+  active    as "is_active"     : Codec.bool := true
+  nickname  as "nick_name"     : Codec.option Codec.string := none
+
+/-- Opt-in strict primitive decoding and extra-key rejection. -/
+leandantic_model StrictConfig (strict := true, extra := .forbid) where
+  port  as "listen_port" : Codec.nat.atMost 65535
+  debug as "debug_mode"  : Codec.bool := false
+  host                   : Codec.string.minLength 1
+
+/-- Cross-field validation with aliases and extra-key rejection. -/
+leandantic_model Booking (extra := .forbid) where
+  checkIn  as "check_in"  : Codec.nat
+  checkOut as "check_out" : Codec.nat
+  guests                  : Codec.nat.atLeast 1
+  note                    : Codec.option Codec.string := none
+  where "invalid_range" : (fun b => b.checkIn < b.checkOut) =>
+    "check_out must be strictly greater than check_in"
+
+/-- Nested lawful model for demonstrating JSON Schema across nested models, arrays,
+    aliases, required/defaulted fields, and bounds. -/
+leandantic_model Reservation (extra := .forbid) where
+  id      as "reservation_id" : Codec.nat.atLeast 1
+  account                     : Codec.model Account
+  config                      : Codec.model StrictConfig
+  items                       : Codec.list (Codec.model Shop.Item)
+  tags                        : Codec.list Codec.string := []
+
+/-! ## Proved theorems for the advanced models -/
+
+theorem Account.keys_are_aliases (a : Account) :
+    (Account.schema.encode a).map Prod.fst =
+      ["first_name", "last_name", "age_years", "is_active", "nick_name"] :=
+  Account.dump_keys a
+
+/-- Soundness of cross-field validation: every validated `Booking` satisfies `checkIn < checkOut`. -/
+theorem Booking.validate_range {j : Lean.Json} {b : Booking}
+    (h : Booking.validate j = .ok b) :
+    b.checkIn < b.checkOut := by
+  have hp := Booking.validate_checks_ok h
+  simp only [Booking.checks, ModelCheck.all, List.foldl, ModelCheck.and, ModelCheck.ofPred,
+    ModelCheck.empty, Array.empty_append] at hp
+  split at hp
+  · next hlt => exact hlt
+  · simp at hp
+
+/-- Conditional round-trip for `Booking`: any `Booking` with `checkIn < checkOut` round-trips. -/
+theorem Booking.roundtrip_of_valid (b : Booking) (h : b.checkIn < b.checkOut) :
+    Booking.validate b.dumpJsonValue = .ok b := by
+  apply Booking.validate_dumpJsonValue_of_valid b
+  intro p
+  simp only [Booking.checks, ModelCheck.all, List.foldl, ModelCheck.and, ModelCheck.ofPred,
+    ModelCheck.empty, Array.empty_append, h, ↓reduceIte]
+
+/-- End-to-end verified string round-trip for `Person` on the `VerifiedJson` subset. -/
+def Person.toVJson (p : Person) : VerifiedJson.VJson :=
+  .obj [
+    ("name", .str p.name),
+    ("age", .nat p.age.val),
+    ("email", match p.email with | none => .null | some s => .str s),
+    ("admin", .bool p.admin)
+  ]
+
+theorem Person.toVJson_toJson (p : Person) :
+    p.toVJson.toJson = p.dumpJsonValue := by
+  cases p with
+  | mk name age email admin =>
+    cases email <;> rfl
+
+theorem Person.validateVerified_roundtrip (p : Person)
+    (hname : VerifiedJson.SafeString p.name)
+    (hemail : ∀ s, p.email = some s → VerifiedJson.SafeString s) :
+    VerifiedJson.validateVerified (α := Person) (VerifiedJson.print p.toVJson) = .ok p := by
+  apply VerifiedJson.validateVerified_of_dumpJsonValue p p.toVJson
+  · refine ⟨(VerifiedJson.isSafeString_iff "name").mp rfl, hname,
+            (VerifiedJson.isSafeString_iff "age").mp rfl, trivial,
+            (VerifiedJson.isSafeString_iff "email").mp rfl, ?_,
+            (VerifiedJson.isSafeString_iff "admin").mp rfl, trivial, trivial⟩
+    cases he : p.email with
+    | none => trivial
+    | some s => exact hemail s he
+  · exact p.toVJson_toJson
