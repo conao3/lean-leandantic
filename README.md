@@ -2,7 +2,8 @@
 
 **Pydantic-style data validation for Lean 4, where the validation rules are theorems.**
 
-Declare a model once: names, codecs, constraints and defaults, each written exactly once.
+Declare a model once: names, aliases, codecs, constraints, defaults, strict/extra policies,
+and cross-field checks — each written once.
 
 ```lean
 import Leandantic
@@ -17,25 +18,99 @@ leandantic_model Team where
   name    : Codec.string.minLength 1
   members : Codec.list (Codec.model User)   -- nested models, lists
 
+leandantic_model Booking (strict := true, extra := .forbid) where
+  checkIn  as "check_in"  : Codec.nat
+  checkOut as "check_out" : Codec.nat
+  guests                  : Codec.nat.atLeast 1
+  where "invalid_range" : (fun b => b.checkIn < b.checkOut) =>
+    "check_out must be after check_in"
+
 #eval (User.validateJson "{\"name\": \"Alice\", \"age\": \"24\", \"role\": \"x\"}").map User.dumpJson
 -- ok: {"admin":false,"age":24,"name":"Alice"}
 
 #eval IO.println (User.validateJson "{\"name\": 42, \"age\": 17}" |>.map User.dumpJson)
 -- 2 validation errors for User (name: string_type, age: greater_than_equal)
 
+#eval Booking.validateJson "{\"check_in\": 10, \"check_out\": 15, \"guests\": 2}" |>.map Booking.dumpJson
+-- ok: {"check_in":10,"check_out":15,"guests":2}
+
+#eval Booking.jsonSchemaString
+
 -- Proofs, not runtime hopes:
 example (u : User) : 18 ≤ u.age.val := u.age.property
 example (u : User) : User.validate u.dumpJsonValue = .ok u := User.validate_dumpJsonValue u
 example (t : Team) : ∀ m ∈ t.members, 18 ≤ m.age.val := fun m _ => m.age.property
+example (b : Booking) (h : b.checkIn < b.checkOut) :
+    Booking.validate b.dumpJsonValue = .ok b := by
+  apply Booking.validate_dumpJsonValue_of_valid b
+  intro p
+  simp [Booking.checks, ModelCheck.all, ModelCheck.and, ModelCheck.ofPred, ModelCheck.empty, h]
 ```
 
-`leandantic_model` generates the `structure`, its `ObjCodec` schema, the `Model` and the
-*proved* `LawfulModel` instances, `T.validate` / `T.validateJson` / `T.dumpJsonValue` /
-`T.dumpJson`, and the theorems `T.validate_dumpJsonValue`, `T.dump_keys` and
-`T.validate_ignores_unknown`. Each field line is `name : codec [:= default]`; the field type
-is read off the codec, constraints are `Subtype`s (`u.age.property : 18 <= u.age.val`).
-It works inside namespaces. This block is compiled as `ReadmeDemo.lean`
-(`lake env lean ReadmeDemo.lean`); more in `Examples/DSL.lean`.
+`leandantic_model` generates the `structure`, its `ObjCodec` schema, the `Model` and
+(when there are no unrefined runtime cross-field checks) *proved* `LawfulModel` instances,
+`T.validate` / `T.validateJson` / `T.validateJsonWith` / `T.dumpJsonValue` / `T.dumpJson` /
+`T.jsonSchema` / `T.jsonSchemaString`, and the model's theorems. Each field line is
+`name [as "wire_key"] : codec [:= default]`; the field type is read off the codec, and
+constraints are `Subtype`s (`u.age.property : 18 ≤ u.age.val`). It works inside namespaces.
+This block is compiled as `ReadmeDemo.lean` (`lake env lean ReadmeDemo.lean`); more in
+`Examples/DSL.lean` and `Examples/Advanced.lean`.
+
+## Aliases, strict mode, extra fields, and cross-field validation
+
+### Field aliases (`as "wire_key"`)
+
+Use `fieldName as "wire_key"` on any field in `leandantic_model`:
+- Input decoding reads `"wire_key"` (the Lean field name is not accepted unless it equals the alias).
+- `dumpJsonValue` / `dumpJson` emits `"wire_key"`.
+- Validation error paths (`loc`) report `"wire_key"`.
+- Generated JSON Schema uses `"wire_key"` in `properties` and `required`.
+- Duplicate wire keys (including alias-to-field collisions) are rejected at compile time during
+  macro expansion.
+
+### Opt-in strict mode (`strict := true`)
+
+Default models preserve Pydantic-style coercion (`"24"` and `24.0` decode as `Nat`, `"true"` / `"false"`
+decode as `Bool`). Adding `(strict := true)` wraps every field codec with `Codec.strict`, which
+uses `Codec.decodeStrict`:
+- `Codec.nat.strict` accepts only JSON integers with exponent `0` (rejecting `"24"` and `24.0` with `nat_type`).
+- `Codec.bool.strict` accepts only JSON booleans (rejecting `"true"` / `"false"` with `bool_type`).
+- `Codec.list`, `Codec.option`, `Codec.refine`, and `Codec.model` propagate strictness, and
+  `Codec.LawfulStrict` ensures strict models remain `LawfulModel`.
+
+### Extra-field policy (`extra := .ignore` | `.forbid`)
+
+Default models use `extra := .ignore` (unknown keys are ignored on validation and stripped on dump,
+backed by `T.validate_ignores_unknown`). Setting `(extra := .forbid)` rejects any unknown key with
+`ErrorCode.extraForbidden` (`"extra_forbidden"`) at the unknown key's path, aggregated alongside
+field errors, and generates `T.validate_rejects_unknown`.
+
+### Cross-field validation (`where "code" : pred => "message"`)
+
+Add one or more `where` lines to `leandantic_model` (or compose reusable `ModelCheck α` values via
+`ObjCodec.withCheck` / `ModelCheck.and` / `ModelCheck.all`). Because a runtime cross-field predicate
+is not part of the generated structure's type, Leandantic keeps the proof boundary explicit:
+- **Soundness**: `T.validate_checks_ok` proves that every accepted value passes all checks
+  (e.g., `Booking.validate_range : Booking.validate j = .ok b → b.checkIn < b.checkOut`).
+- **Conditional round-trip**: `T.validate_dumpJsonValue_of_valid` proves that any value `a : T`
+  satisfying `T.checks.Passes a` round-trips on `Lean.Json`.
+- No false unconditional `LawfulModel` instance is generated when runtime cross-field checks exist.
+
+## JSON Schema generation
+
+Every `Model` automatically provides `T.jsonSchema : Lean.Json` and `T.jsonSchemaString : String`
+(Draft 2020-12, `"$schema": "https://json-schema.org/draft/2020-12/schema"`), derived from the
+same declaration:
+- Object `title`, `type: "object"`, `properties` (using wire aliases), `required` (excluding
+  defaulted fields), and `additionalProperties` (`false` for `extra := .forbid`, `true` for `.ignore`).
+- Default values emitted as `"default"` on defaulted fields.
+- Nested models (`Codec.model`), arrays (`Codec.list` → `items`), and optional fields (`Codec.option` → `anyOf: [inner, {"type": "null"}]`).
+- Numeric bounds (`minimum`, `maximum`) and string bounds (`minLength`, `maxLength`).
+
+**Schema limitations**: JSON Schema is a best-effort structural description of the model. Arbitrary
+Lean `Codec.refine` predicates (beyond the built-in bounds), runtime cross-field `where` /
+`ModelCheck` predicates, and default-mode string-to-nat / string-to-bool coercions are not
+expressible as standard JSON Schema keywords; Leandantic remains the source of truth at validation time.
 
 ## Low-level API (what the DSL expands to)
 
@@ -60,17 +135,8 @@ def User.schema : ObjCodec User User :=
 
 instance : Model User := ⟨"User", User.schema⟩
 instance : LawfulModel User := by leandantic_lawful User.schema   -- proved, not trusted
-derive_leandantic User   -- User.validate, User.validateJson, u.dumpJsonValue, u.dumpJson
+derive_leandantic User   -- User.validate, User.validateJson, u.dumpJsonValue, u.dumpJson, User.jsonSchema
 ```
-
-```lean
-#eval do
-  match User.validateJson "{\"name\": \"Alice\", \"age\": \"24\", \"role\": \"owner\"}" with
-  | .ok u    => IO.println u.dumpJson   -- {"admin":false,"age":24,"name":"Alice"}
-  | .error e => IO.println e
-```
-
-`"24"` became `24`, `admin` defaulted to `false`, and the unknown `role` key was dropped.
 
 ## Every error, with a path and a code
 
@@ -91,91 +157,93 @@ admin
 Errors are plain data (`loc`, `code`, `msg`, `input`). `toString e` and `e.toJson`
 show `loc`, `code` and `msg` only; the offending `input` is kept on each
 `ErrorDetail` but printed only on request, with `e.render (withInput := true)` or
-`e.toJson (withInput := true)` (it may hold secrets, or be very large). Nested
-models and lists report precise locations such as `members[1].age` or `tags[1]`.
+`e.toJson (withInput := true)`. Nested models and lists report precise locations such
+as `members[1].age` or `tags[1]`, using aliased wire keys whenever aliases are configured.
 
 ## Untrusted input: limits and error display
 
-`T.validateJson s` is `T.validateJsonWith {} s`. Before `Lean.Json.parse` runs (it
-builds `10 ^ e` for positive exponents and recurses on nesting), one linear scan of
-the text checks `JsonLimits`. The scan tracks string literals and backslash escapes,
-so brackets and `e` inside strings never count.
+`T.validateJson s` is `T.validateJsonWith {} s`. Before `Lean.Json.parse` runs, one linear scan
+of the text checks `JsonLimits` (tracking string literals and backslash escapes):
 
 | Limit (`JsonLimits` field) | Default | Error code (loc `<root>`) |
 |---|---|---|
 | `maxDepth`: nesting of `[` / `{` | 128 | `json_too_deep` |
 | `maxExponent`: magnitude of a number's exponent, `1e400` and `1e-400` still pass | 400 | `json_exponent_too_large` |
 
-Ordinary scientific notation (`2.4e1`, `1E+2`) is unaffected. Pass your own limits
-with `T.validateJsonWith { maxDepth := 32 } s`. Limit errors give the character
-offset, never the text. A syntax error is `json_invalid` at `<root>` with the fixed
-message `Invalid JSON: syntax error`, so no raw input is echoed. For `Lean.Json`
-values built directly, `Codec.nat` does not compute a huge `10 ^ e`: a zero mantissa
-is `0`, and a mantissa `m` with `m.log2 < e` is rejected as fractional at once.
-Long lists are decoded by a tail-recursive decoder (`@[csimp]`, proved equal to the
-specification `decodeList`), with errors in index order.
+Pass custom limits with `T.validateJsonWith { maxDepth := 32 } s`. Limit errors give the character
+offset, never the text. Syntax errors produce `json_invalid` at `<root>` with a fixed message.
+For direct `Lean.Json` values, `Codec.nat` rejects huge negative exponents without computing `10 ^ e`.
+Long lists use a tail-recursive decoder (`@[csimp]`, proved equal to `decodeList`).
 
-## The part Pydantic can't do: proofs
+## Proofs and string-level round-trip boundary
 
-Because a model is ordinary Lean data, its guarantees are theorems you can use:
+Because a model is ordinary Lean data, its guarantees are proved theorems (zero `sorry`, zero
+custom axioms, zero `native_decide`; `#print axioms` reports only `propext`, `Classical.choice`,
+and `Quot.sound` — see `Verify.lean`):
 
-```lean
--- Constraints come out of validation as proofs.
-theorem User.adult (u : User) : 18 ≤ u.age := u.age_ge
-
--- Round trip on Lean.Json values, for every user (proved for any lawful model).
-theorem User.validate_dumpJsonValue (u : User) :
-    User.validate u.dumpJsonValue = .ok u
-
--- Unknown keys can never change the outcome.
-theorem User.validate_ignores_unknown (kvs) (hwf : kvs.WF) (k v)
-    (hk : k ∉ ["name", "age", "admin"]) :
-    User.validate (.obj (kvs.insert k v)) = User.validate (.obj kvs)
-```
-
-`leandantic_lawful` discharges the laws automatically for any schema built from
-the combinators. No `sorry`, no custom axioms: `#print axioms` reports only
-`propext`, `Classical.choice` and `Quot.sound` (see `Verify.lean`).
+1. **Unconditional `Lean.Json` value laws** (`LawfulModel`):
+   - `Model.validate_dumpJsonValue`: `Model.validate (Model.dumpJsonValue a) = .ok a`
+   - `Model.validate_insert_unknown` (when `extra = .ignore`) and `Model.validate_rejects_unknown` (when `extra = .forbid`)
+2. **Cross-field models** (`ModelCheck` / `where`):
+   - Soundness (`T.validate_checks_ok`) and conditional `Lean.Json` round-trip (`T.validate_dumpJsonValue_of_valid`)
+3. **String-level round-trip — explicit boundary**:
+   - `Lean.Json.parse` (`Lean.Json.Parser.anyCore`) and `Lean.Json.compress` (`Lean.Json.render`)
+     are `partial` in Lean 4.35.0, so the kernel cannot unfold them without adding an axiom.
+   - For the standard `Lean.Json` path, `Model.validateJsonWith_dumpJson_of` proves the exact
+     bridge under explicit hypotheses `lim.scan (dumpJson a) = none` and
+     `Json.parse (dumpJson a) = .ok (dumpJsonValue a)`.
+   - For an **axiom-free, end-to-end string-level proof**, `Leandantic.VerifiedJson` provides a
+     total printer (`VerifiedJson.print`) and total parser (`VerifiedJson.parse` /
+     `VerifiedJson.validateVerified`) over the `VJson` subset (`null`, `Bool`, `Nat`, strings over
+     printable ASCII `0x20..0x7E` plus `\n`, `\r`, `\t` with JSON escaping, arrays, and objects):
+     - `VerifiedJson.parse_print : v.Supported → parse (print v) = some v`
+     - `VerifiedJson.validateVerified_of_dumpJsonValue : v.Supported → v.toJson = dumpJsonValue a → validateVerified (print v) = .ok a`
+     - Instantiated end-to-end on `Person` in `Examples/Advanced.lean` (`Person.validateVerified_roundtrip`).
 
 ## What's in the box
 
 | Piece | What it does |
 |---|---|
-| `Codec.string`, `Codec.nat`, `Codec.bool` | primitives; `nat` accepts `24`, `24.0`, `"24"`; `bool` accepts `"true"`/`"false"` |
-| `.atLeast`, `.atMost`, `.minLength`, `.maxLength`, `Codec.refine` | constraints that produce a subtype, i.e. a proof |
+| `Codec.string`, `Codec.nat`, `Codec.bool`, `Codec.strict` | primitives with default coercion and opt-in strict decoding |
+| `.atLeast`, `.atMost`, `.minLength`, `.maxLength`, `Codec.refine` | subtype constraints with JSON Schema metadata |
 | `Codec.list`, `Codec.option`, `Codec.model T` | lists (indexed errors), optional values, nested models |
-| `field`, `fieldD`, `optField` | required, defaulted and optional fields |
-| `leandantic_model` | the DSL: structure, schema, proved instances and theorems in one declaration |
-| `Model`, `LawfulModel`, `derive_leandantic` | the model API and its laws |
-| `JsonLimits`, `validateJsonWith` | input limits checked before parsing |
-| `Validated` | error-accumulating applicative (`errors_seq`: no error is ever dropped) |
+| `field`, `fieldD`, `optField`, `ObjCodec.forbidExtra`, `ModelCheck`, `ObjCodec.withCheck` | object schemas, extra policies, and reusable cross-field checks |
+| `leandantic_model` | one-declaration DSL with aliases, `strict`, `extra`, `where` checks, and compile-time key collision checking |
+| `JsonSchema`, `Model.jsonSchema`, `Model.jsonSchemaString` | Draft 2020-12 JSON Schema generation from model declarations |
+| `VerifiedJson` | total, axiom-free string printer/parser and round-trip theorems for the supported JSON subset |
+| `JsonLimits`, `validateJsonWith`, `Validated` | pre-parse input limits and error-accumulating applicative |
 
-See `Examples/User.lean` and `Examples/Team.lean` (nested members, tags, optional
-description).
+See `Examples/User.lean`, `Examples/Team.lean`, `Examples/DSL.lean`, and `Examples/Advanced.lean`.
 
 ## Build and test
 
 Lean 4 `v4.35.0`, no dependencies beyond Lean core (`Lean.Json`).
 
 ```sh
-lake build                  # library, examples, demo
-lake test                   # executable test suite
-lake exe leandantic-demo    # the examples above
-lake env lean Verify.lean   # axiom audit of the theorems
+lake build                      # library, examples, demo
+lake test                       # executable test suite (94 checks)
+lake exe leandantic-demo        # runnable demo
+lake env lean Verify.lean       # axiom audit and compile-time alias collision check
+lake env lean ReadmeDemo.lean   # verify README example block
 ```
 
 ## Scope and limitations
 
-- The round-trip theorems are about `Lean.Json` values. The string round trip
-  (`validateJson (dumpJson u)`) relies on Lean's JSON printer and parser, which
-  are not verified here; it is covered by tests only.
-- `Lawful` codecs need the dumped form to be accepted again, so lossy custom
-  codecs fall outside the theorems (they still work at run time).
-- The unknown-key theorem assumes a well-formed object map (`kvs.WF`), which is
-  what `Json.parse` produces.
-- Dumped objects use `Lean.Json`'s key order (sorted), not field order.
-- Unknown keys are always ignored; there is no `extra="forbid"` mode yet.
-- Models are declared with `leandantic_model` (or by hand with the combinators and
-  `derive_leandantic`); there is no `deriving` handler.
+- `Model.validateJson (Model.dumpJson a)` uses Lean's `partial` `Lean.Json.parse` and
+  `Lean.Json.compress`; its theorem (`Model.validateJsonWith_dumpJson_of`) explicitly states the
+  parser and limit hypotheses rather than adding an axiom.
+- `Leandantic.VerifiedJson` proves an unconditional string round-trip without axioms, restricted
+  to `VJson` values with `SafeString` keys/strings (printable ASCII plus `\n`, `\r`, `\t`),
+  non-negative integers, booleans, `null`, arrays, and objects (non-ASCII Unicode, negative/floating
+  numbers, and arbitrary whitespace are handled by `Lean.Json.parse` at runtime).
+- `Lawful` codecs require the dumped form to be accepted again; lossy custom codecs work at runtime
+  but fall outside the round-trip theorems.
+- JSON Schema generation covers structural types, aliases, required/defaulted fields, `additionalProperties`,
+  and built-in numeric/string bounds; arbitrary `Codec.refine` and cross-field `where` predicates are
+  not encoded in JSON Schema.
+- Unknown-key theorems assume a well-formed object map (`kvs.WF`), which `Json.parse` produces.
+- Dumped objects use `Lean.Json`'s key order (sorted), not field declaration order.
+- Models are declared with `leandantic_model` or hand-written combinators + `derive_leandantic`;
+  there is no `deriving` handler.
 
 Inspired by [clojure-clantic](https://github.com/conao3/clojure-clantic) and Pydantic.
