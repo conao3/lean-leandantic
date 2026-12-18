@@ -160,3 +160,9 @@ example (ns : List Nat) : nums.validate (nums.dumpJsonValue ns) = .ok ns :=
 end InferredAdapter
 
 #print axioms TypeAdapter.validate_dumpJsonValue
+
+#print axioms Booking.checks_iff
+#print axioms Booking.validateChecked
+#print axioms Booking.validateJsonChecked
+
+example (b : Booking.Checked) : b.val.checkIn < b.val.checkOut := b.property

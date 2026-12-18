@@ -65,21 +65,13 @@ theorem Account.keys_are_aliases (a : Account) :
 /-- Soundness of cross-field validation: every validated `Booking` satisfies `checkIn < checkOut`. -/
 theorem Booking.validate_range {j : Lean.Json} {b : Booking}
     (h : Booking.validate j = .ok b) :
-    b.checkIn < b.checkOut := by
-  have hp := Booking.validate_checks_ok h
-  simp only [Booking.checks, ModelCheck.all, List.foldl, ModelCheck.and, ModelCheck.ofPred,
-    ModelCheck.empty, Array.empty_append] at hp
-  split at hp
-  · next hlt => exact hlt
-  · simp at hp
+    b.checkIn < b.checkOut :=
+  (Booking.checks_iff b #[]).mp (Booking.validate_checks_ok h)
 
 /-- Conditional round-trip for `Booking`: any `Booking` with `checkIn < checkOut` round-trips. -/
 theorem Booking.roundtrip_of_valid (b : Booking) (h : b.checkIn < b.checkOut) :
-    Booking.validate b.dumpJsonValue = .ok b := by
-  apply Booking.validate_dumpJsonValue_of_valid b
-  intro p
-  simp only [Booking.checks, ModelCheck.all, List.foldl, ModelCheck.and, ModelCheck.ofPred,
-    ModelCheck.empty, Array.empty_append, h, ↓reduceIte]
+    Booking.validate b.dumpJsonValue = .ok b :=
+  Booking.validate_dumpJsonValue_of_valid b fun p => (Booking.checks_iff b p).mpr h
 
 /-- End-to-end verified string round-trip for `Person` on the `VerifiedJson` subset. -/
 def Person.toVJson (p : Person) : VerifiedJson.VJson :=
@@ -133,8 +125,7 @@ theorem Schedule.roundtrip (s : Schedule)
   have valid (b : Booking) (hlt : b.checkIn < b.checkOut) : Booking.Valid b := by
     refine ⟨trivial, trivial, trivial, ?_, ?_⟩
     · cases b.note <;> trivial
-    · intro p
-      simp [Booking.checks, ModelCheck.all, ModelCheck.and, ModelCheck.ofPred, ModelCheck.empty, hlt]
+    · exact fun p => (Booking.checks_iff b p).mpr hlt
   apply Schedule.validate_dumpJsonValue_of_valid
   refine ⟨fun b hm => valid b (h b hm), ?_, trivial⟩
   cases he : s.backup with
@@ -180,8 +171,7 @@ theorem Windows.roundtrip (w : Windows) (h : ∀ kv ∈ w.windows.val, kv.2.a < 
     Windows.validate w.dumpJsonValue = .ok w := by
   apply Windows.validate_dumpJsonValue_of_valid
   refine ⟨fun kv hm => ⟨trivial, trivial, ?_⟩, trivial⟩
-  intro p
-  simp [Window.checks, ModelCheck.all, ModelCheck.and, ModelCheck.ofPred, ModelCheck.empty, h kv hm]
+  exact fun p => (Window.checks_iff kv.2 p).mpr (h kv hm)
 
 leandantic_model NullableLayers where
   value : Option (Option Nat) := none
@@ -214,11 +204,7 @@ theorem arrayAdapterRoundTrip (rs : List CheckedRange) (h : ∀ r ∈ rs, r.low 
   apply TypeAdapter.validate_dumpJsonValue_of_valid
   intro r hr
   refine ⟨trivial, trivial, ?_⟩
-  rw [CheckedRange.checks, ModelCheck.passes_all_iff]
-  intro chk hc
-  simp only [List.mem_singleton] at hc
-  rw [hc, ModelCheck.passes_ofPred_iff]
-  exact h r hr
+  exact fun p => (CheckedRange.checks_iff r p).mpr (h r hr)
 
 abbrev verifiedAdapter : TypeAdapter (List Nat) := { codec := Codec.list Codec.nat }
 

@@ -20,7 +20,7 @@ Optional features on the same declaration:
 - **Model options**: `(strict := true)`, `(extra := .forbid)`, or both.
 - **Cross-field checks**: `where "code" : (fun m => ...) => "message"` clauses after
   fields. Models whose fields have unconditional laws and which have no `where` checks get a `LawfulModel` instance;
-  models with `check` get unconditional soundness (`validate_checks_pass`) and
+  models with `where` get proof-carrying validation (`validateJsonChecked`) and
   conditional round-trip (`validate_dumpJsonValue_of_valid`), reflecting the
   proof boundary when a check is not carried in the structure's type.
 -/
@@ -107,6 +107,51 @@ elab "leandantic_if_lawful " "[" cs:term,* "]" " then " yes:command " else " no:
     return true
   Lean.Elab.Command.elabCommand (if allLawful then yes else no)
 
+/-- Lower the built-in field shorthand before ordinary codec elaboration.
+Only applications of Nat and String are special, so explicit codecs and type
+constructors retain Lean's normal argument syntax. -/
+private def expandBounds (c : Term) (d? : Option Term) : MacroM Term := do
+  let `($head:ident $args:term*) := c | return c
+  let (loKey, hiKey) ← match head.getId.eraseMacroScopes with
+    | `Nat => pure (`ge, `le)
+    | `String => pure (`minLength, `maxLength)
+    | _ => return c
+  let isNat := loKey == `ge
+  let mut lower : Option Nat := none
+  let mut upper : Option Nat := none
+  for arg in args do
+    let `(Lean.Parser.Term.namedArgument| ($k:ident := $v:term)) := arg
+      | Macro.throwErrorAt arg s!"expected a named bound '({loKey} := ...)' or '({hiKey} := ...)'"
+    let key := k.getId.eraseMacroScopes
+    unless key == loKey || key == hiKey do
+      Macro.throwErrorAt k s!"unknown bound '{key}', expected '{loKey}' or '{hiKey}'"
+    if (if key == loKey then lower else upper).isSome then
+      Macro.throwErrorAt k s!"duplicate bound '{key}'"
+    let some value := v.raw.isNatLit?
+      | Macro.throwErrorAt v s!"bound '{key}' must be a natural number literal"
+    if key == loKey then lower := some value else upper := some value
+  if let (some lo, some hi) := (lower, upper) then
+    if lo > hi then
+      Macro.throwErrorAt c s!"contradictory bounds: '{loKey}' ({lo}) exceeds '{hiKey}' ({hi})"
+  if let some d := d? then
+    let measure := if isNat then d.raw.isNatLit? else d.raw.isStrLit?.map String.length
+    if let some n := measure then
+      if let some lo := lower then
+        if n < lo then Macro.throwErrorAt d s!"invalid field default: violates '{loKey} := {lo}'"
+      if let some hi := upper then
+        if n > hi then Macro.throwErrorAt d s!"invalid field default: violates '{hiKey} := {hi}'"
+  match lower, upper with
+  | some lo, some hi =>
+    if isNat then `(Leandantic.Codec.natRange $(quote lo) $(quote hi))
+    else `(Leandantic.Codec.lengthRange $(quote lo) $(quote hi))
+  | some lo, none =>
+    if isNat then `(Leandantic.Codec.nat.atLeast $(quote lo))
+    else `(Leandantic.Codec.string.minLength $(quote lo))
+  | none, some hi =>
+    if isNat then `(Leandantic.Codec.nat.atMost $(quote hi))
+    else `(Leandantic.Codec.string.maxLength $(quote hi))
+  | none, none => return c
+
 declare_syntax_cat leandantic_opt
 syntax ident " := " term : leandantic_opt
 
@@ -173,6 +218,7 @@ macro_rules
       `jsonSchema, `jsonSchemaString, `validate_dumpJsonValue, `validate_dumpJsonValue_of_valid,
       `dump_keys, `validate_rejects_unknown, `validate_ignores_unknown, `validate_checks_ok]
     let mut checkTerms : Array Term := #[]
+    let mut conditions : Array Term := #[]
     for item in items do
       match item with
       | `(leandantic_item| $n:ident $[as $alias?]? : $c:term $[:= $d?]?) =>
@@ -188,6 +234,7 @@ macro_rules
             s!"leandantic_model: duplicate JSON key \"{key}\" (collision between fields `{prevField}` and `{fieldName}`)"
         seenKeys := seenKeys.push (key, fieldName)
         let getter ← `(fun (s : $t) => $(mk n.getId) s)
+        let c ← expandBounds c d?
         let c ← `(as_codec% ($c))
         let codecTerm ← if isStrict then `(Leandantic.Codec.strict ($c)) else `($c)
         let d? ← d?.mapM fun d => `(field_default% ($d))
@@ -218,6 +265,7 @@ macro_rules
         let chk ← `(Leandantic.ModelCheck.ofPred (α := $t) ($pred)
           (Leandantic.ErrorCode.custom $code) (fun _ => $msg) $loc)
         checkTerms := checkTerms.push chk
+        conditions := conditions.push (← `(($pred : $t → Prop) a))
       | _ => Macro.throwUnsupported
     if flds.isEmpty then Macro.throwError "leandantic_model: at least one field is required"
     let mut body ← `($(mk `mk) <$> $(flds[0]!))
@@ -281,10 +329,42 @@ macro_rules
             show ($schema).Local
             unfold $schema:ident $base:ident
             leandantic_local) kvs hwf k v hk)
-    let sound ← if checkTerms.isEmpty then `(section end) else
-      `(theorem $(mk `validate_checks_ok) {j : Lean.Json} {a : $t}
+    let sound ← if checkTerms.isEmpty then `(section end) else do
+      -- Preserve declaration order and expose the predicates directly. In
+      -- particular a single check gives a proof of P, without a trailing True.
+      let mut condition := conditions.back!
+      for c in conditions.pop.reverse do
+        condition ← `($c ∧ $condition)
+      let meets := mk `Meets
+      let checked := mk `Checked
+      let checkIff := mk `checks_iff
+      let validateChecked := mk `validateChecked
+      for n in names do
+        let id := n.getId.eraseMacroScopes
+        if [`Meets, `Checked, `checks_iff, `validateChecked, `validateJsonChecked].contains id then
+          Macro.throwErrorAt n s!"leandantic_model: field '{id}' conflicts with a generated check name"
+      `(section
+        def $meets (a : $t) : Prop := $condition
+        abbrev $checked := { a : $t // $meets a }
+        theorem $checkIff (a : $t) (p : Leandantic.Path) :
+            ($checks).check p a = #[] ↔ $meets a := by
+          simp only [$checks:ident, $meets:ident, Leandantic.ModelCheck.all, List.foldl,
+            Leandantic.ModelCheck.and, Array.append_eq_empty_iff,
+            Leandantic.ModelCheck.check_ofPred_iff, Leandantic.ModelCheck.empty,
+            and_assoc, true_and]
+        theorem $(mk `validate_checks_ok) {j : Lean.Json} {a : $t}
           (h : $(mk `validate) j = .ok a) : ($checks).check #[] a = #[] :=
-          Leandantic.Model.validate_withCheck_ok rfl h)
+          Leandantic.Model.validate_withCheck_ok rfl h
+        def $validateChecked (j : Lean.Json) : Except Leandantic.ValidationError $checked :=
+          match h : $(mk `validate) j with
+          | .ok a => .ok ⟨a, ($checkIff a #[]).mp ($(mk `validate_checks_ok) h)⟩
+          | .error e => .error e
+        def $(mk `validateJsonChecked) (s : String) (opts : Leandantic.JsonInputOptions := {}) :
+            Except Leandantic.ValidationError $checked :=
+          match opts.parse s with
+          | .ok j => $validateChecked j
+          | .error e => .error { title := Leandantic.Model.name $t, errors := #[e] }
+        end)
     let deriveCmd ← if deriveInstances then `(deriving instance Repr, BEq for $t) else `(section end)
     `($[$doc?:docComment]? structure $t:ident where
         $[$names:ident : $tys $[:= $defs]?]*
@@ -307,3 +387,19 @@ macro_rules
       $keysThm:command)
 
 end Leandantic
+
+namespace Leandantic.Syntax
+
+-- Command dispatch needs to consider identifiers as possible starting tokens.
+def modelKw := Lean.Parser.nonReservedSymbol "model " (includeIdent := true)
+
+/-- Opt in with `open scoped Leandantic.Syntax`. The token `model` remains
+available as an identifier, even when the command is enabled. -/
+scoped syntax (docComment)? modelKw ident ("(" leandantic_opt,+ ")")? " where"
+  many1Indent(ppLine leandantic_item) : command
+
+macro_rules
+  | `($[$doc?:docComment]? model $t:ident $[($opts:leandantic_opt,*)]? where $items:leandantic_item*) =>
+    `($[$doc?:docComment]? leandantic_model $t $[($opts,*)]? where $items*)
+
+end Leandantic.Syntax

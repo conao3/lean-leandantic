@@ -65,6 +65,12 @@ def all (cs : List (ModelCheck α)) : ModelCheck α :=
 def Passes (chk : ModelCheck α) (a : α) : Prop :=
   ∀ p : Path, chk.check p a = #[]
 
+/-- Predicate checks have the same truth value at every error location. -/
+theorem check_ofPred_iff {P : α → Prop} [DecidablePred P] {code : ErrorCode}
+    {msg : α → String} {relLoc p : Path} {a : α} :
+    (ofPred P code msg relLoc).check p a = #[] ↔ P a := by
+  by_cases h : P a <;> simp [ofPred, h]
+
 theorem passes_ofPred_iff {P : α → Prop} [DecidablePred P] {code : ErrorCode}
     {msg : α → String} {relLoc : Path} {a : α} :
     (ofPred P code msg relLoc).Passes a ↔ P a := by

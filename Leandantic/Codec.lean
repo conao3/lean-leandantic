@@ -205,6 +205,36 @@ abbrev maxLength (c : Codec α) [StringValue α] (n : Nat) : Codec {s : α // (S
     (fun _ => s!"String should have at most {n} character{if n == 1 then "" else "s"}")
     (JsonSchema.withMaxLength n)
 
+section
+variable {α : Type} {P Q : α → Prop} {c : Codec {x : Subtype P // Q x.val}}
+
+/-- Keep both proofs on the original value while preserving the two refinements'
+distinct diagnostics, strict decoding behavior and schema. -/
+def combineRefinements (Q : α → Prop) (c : Codec {x : Subtype P // Q x.val}) :
+    Codec {x : α // P x ∧ Q x} where
+  decode p j := (c.decode p j).map fun x => ⟨x.val.val, x.val.property, x.property⟩
+  decodeStrict p j := (c.decodeStrict p j).map fun x => ⟨x.val.val, x.val.property, x.property⟩
+  encode x := c.encode ⟨⟨x.val, x.property.1⟩, x.property.2⟩
+  jsonSchema := c.jsonSchema
+
+instance [Lawful c] : Lawful (combineRefinements Q c) where
+  roundTrip x p := by simp only [combineRefinements, Lawful.roundTrip, Validated.map]
+
+instance [LawfulStrict c] : LawfulStrict (combineRefinements Q c) where
+  roundTripStrict x p := by simp only [combineRefinements, LawfulStrict.roundTripStrict, Validated.map]
+
+instance [NonNull c] : NonNull (combineRefinements Q c) :=
+  ⟨fun x => NonNull.encode_ne_null (c := c) ⟨⟨x.val, x.property.1⟩, x.property.2⟩⟩
+end
+
+/-- Inclusive natural-number bounds, with both proofs in a single subtype. -/
+abbrev natRange (lo hi : Nat) : Codec {n : Nat // lo ≤ n ∧ n ≤ hi} :=
+  combineRefinements (· ≤ hi) ((nat.atLeast lo).atMost hi)
+
+/-- Inclusive string-length bounds, measured in Unicode scalar values. -/
+abbrev lengthRange (lo hi : Nat) : Codec {s : String // lo ≤ s.length ∧ s.length ≤ hi} :=
+  combineRefinements (fun (s : String) => s.length ≤ hi) ((string.minLength lo).maxLength hi)
+
 /-! ## Lists -/
 
 def decodeList (c : Codec α) (p : Path) : Nat → List Json → Validated (List α)
