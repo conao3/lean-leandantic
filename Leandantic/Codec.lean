@@ -1,13 +1,17 @@
 import Leandantic.Validated
+import Leandantic.JsonSchema
 
 /-!
 # Field codecs
 
 A `Codec α` knows how to *validate* (decode, with structured errors) a JSON value
-into an `α`, and how to *dump* (encode) an `α` back to JSON.
+into an `α`, how to *dump* (encode) an `α` back to JSON, how to decode strictly
+without coercion (`decodeStrict` / `Codec.strict`), and how to describe itself
+as a JSON Schema (`jsonSchema`).
 
 `Codec.Lawful c` is the round-trip law `c.decode p (c.encode a) = .ok a`; every
-built-in codec has a proved `Lawful` instance, and the instances compose.
+built-in codec has proved `Lawful` and `LawfulStrict` instances, and the
+instances compose.
 -/
 
 namespace Leandantic
@@ -16,16 +20,39 @@ open Lean
 structure Codec (α : Type) where
   decode : Path → Json → Validated α
   encode : α → Json
+  decodeStrict : Path → Json → Validated α := decode
+  jsonSchema : Json := .obj {}
 
 /-- Round-trip law: dumping a value and validating it again gives the value back. -/
 class Codec.Lawful {α : Type} (c : Codec α) : Prop where
   roundTrip : ∀ (a : α) (p : Path), c.decode p (c.encode a) = .ok a
+
+/-- Strict round-trip law: dumping a value and strictly validating it gives the value back. -/
+class Codec.LawfulStrict {α : Type} (c : Codec α) : Prop where
+  roundTripStrict : ∀ (a : α) (p : Path), c.decodeStrict p (c.encode a) = .ok a
 
 /-- The codec never dumps `null` (needed to make `Option` lossless). -/
 class Codec.NonNull {α : Type} (c : Codec α) : Prop where
   encode_ne_null : ∀ (a : α), c.encode a ≠ .null
 
 namespace Codec
+
+/-- Switch a codec to strict mode: disables lax coercions (such as `"24"` -> `24`,
+`24.0` -> `24`, `"true"` -> `true`) while keeping encoding and JSON Schema unchanged. -/
+def strict (c : Codec α) : Codec α where
+  decode := c.decodeStrict
+  encode := c.encode
+  decodeStrict := c.decodeStrict
+  jsonSchema := c.jsonSchema
+
+instance {c : Codec α} [LawfulStrict c] : Lawful c.strict :=
+  ⟨LawfulStrict.roundTripStrict (c := c)⟩
+
+instance {c : Codec α} [LawfulStrict c] : LawfulStrict c.strict :=
+  ⟨LawfulStrict.roundTripStrict (c := c)⟩
+
+instance {c : Codec α} [NonNull c] : NonNull c.strict :=
+  ⟨NonNull.encode_ne_null (c := c)⟩
 
 /-! ## Primitive codecs -/
 
@@ -35,11 +62,15 @@ def string : Codec String where
     | .str s => .ok s
     | j => .fail p .stringType "Input should be a valid string" j
   encode s := .str s
+  jsonSchema := JsonSchema.string
 
 instance : Lawful string := ⟨fun _ _ => rfl⟩
+instance : LawfulStrict string := ⟨fun _ _ => rfl⟩
 instance : NonNull string := ⟨fun _ h => Json.noConfusion h⟩
 
-/-- Natural number, *lax* like Pydantic: accepts `24`, `24.0` and `"24"`. -/
+/-- Natural number, *lax* like Pydantic: accepts `24`, `24.0` and `"24"`.
+In strict mode (`Codec.nat.strict` / `Codec.strictNat`), only non-negative
+integer JSON numbers with zero decimal exponent are accepted. -/
 def nat : Codec Nat where
   decode p j := match j with
     | .num ⟨.ofNat m, 0⟩ => .ok m
@@ -59,12 +90,24 @@ def nat : Codec Nat where
       | none => .fail p .natParsing
           "Input should be a valid natural number, unable to parse string as a natural number" j
     | j => .fail p .natType "Input should be a valid natural number" j
+  decodeStrict p j := match j with
+    | .num ⟨.ofNat m, 0⟩ => .ok m
+    | .num ⟨.ofNat _, _ + 1⟩ =>
+      .fail p .natType "Input should be a valid natural number, got a fractional number" j
+    | .num _ => .fail p .natType "Input should be a valid natural number, got a negative number" j
+    | j => .fail p .natType "Input should be a valid natural number" j
   encode n := .num ⟨.ofNat n, 0⟩
+  jsonSchema := JsonSchema.nat
+
+/-- Strict natural number: rejects strings (`"24"`) and float notation (`24.0`). -/
+abbrev strictNat : Codec Nat := nat.strict
 
 instance : Lawful nat := ⟨fun _ _ => rfl⟩
+instance : LawfulStrict nat := ⟨fun _ _ => rfl⟩
 instance : NonNull nat := ⟨fun _ h => Json.noConfusion h⟩
 
-/-- Boolean; also accepts the strings `"true"` / `"false"`. -/
+/-- Boolean; also accepts the strings `"true"` / `"false"`.
+In strict mode (`Codec.bool.strict` / `Codec.strictBool`), only JSON booleans are accepted. -/
 def bool : Codec Bool where
   decode p j := match j with
     | .bool b => .ok b
@@ -72,9 +115,17 @@ def bool : Codec Bool where
     | .str "false" => .ok false
     | .str _ => .fail p .boolParsing "Input should be a valid boolean, unable to interpret input" j
     | j => .fail p .boolType "Input should be a valid boolean" j
+  decodeStrict p j := match j with
+    | .bool b => .ok b
+    | j => .fail p .boolType "Input should be a valid boolean" j
   encode b := .bool b
+  jsonSchema := JsonSchema.bool
+
+/-- Strict boolean: rejects string booleans (`"true"`, `"false"`). -/
+abbrev strictBool : Codec Bool := bool.strict
 
 instance : Lawful bool := ⟨fun _ _ => rfl⟩
+instance : LawfulStrict bool := ⟨fun _ _ => rfl⟩
 instance : NonNull bool := ⟨fun _ h => Json.noConfusion h⟩
 
 /-! ## Constraints: refinement into a subtype
@@ -83,37 +134,51 @@ A constrained codec produces `{a // P a}`: the constraint is not just checked,
 it is carried as a *proof* in the validated value. -/
 
 def refine (c : Codec α) (P : α → Prop) [DecidablePred P] (code : ErrorCode)
-    (msg : α → String) : Codec {a // P a} where
+    (msg : α → String) (schemaMod : Json → Json := id) : Codec {a // P a} where
   decode p j := match c.decode p j with
     | .ok a => if h : P a then .ok ⟨a, h⟩ else .fail p code (msg a) j
     | .err e => .err e
+  decodeStrict p j := match c.decodeStrict p j with
+    | .ok a => if h : P a then .ok ⟨a, h⟩ else .fail p code (msg a) j
+    | .err e => .err e
   encode v := c.encode v.val
+  jsonSchema := schemaMod c.jsonSchema
 
 instance {c : Codec α} {P : α → Prop} [DecidablePred P] {code : ErrorCode} {msg : α → String}
-    [Lawful c] : Lawful (c.refine P code msg) where
+    {schemaMod : Json → Json} [Lawful c] : Lawful (c.refine P code msg schemaMod) where
   roundTrip a p := by
     simp only [refine, Lawful.roundTrip, a.property, dite_true]
 
 instance {c : Codec α} {P : α → Prop} [DecidablePred P] {code : ErrorCode} {msg : α → String}
-    [NonNull c] : NonNull (c.refine P code msg) := ⟨fun a => NonNull.encode_ne_null (c := c) a.val⟩
+    {schemaMod : Json → Json} [LawfulStrict c] : LawfulStrict (c.refine P code msg schemaMod) where
+  roundTripStrict a p := by
+    simp only [refine, LawfulStrict.roundTripStrict, a.property, dite_true]
+
+instance {c : Codec α} {P : α → Prop} [DecidablePred P] {code : ErrorCode} {msg : α → String}
+    {schemaMod : Json → Json} [NonNull c] : NonNull (c.refine P code msg schemaMod) :=
+  ⟨fun a => NonNull.encode_ne_null (c := c) a.val⟩
 
 /-- `lo ≤ x` (Pydantic's `ge`). -/
 abbrev atLeast (c : Codec Nat) (lo : Nat) : Codec {n : Nat // lo ≤ n} :=
   c.refine (lo ≤ ·) .greaterThanEqual (fun _ => s!"Input should be greater than or equal to {lo}")
+    (JsonSchema.withMinimum lo)
 
 /-- `x ≤ hi` (Pydantic's `le`). -/
 abbrev atMost (c : Codec Nat) (hi : Nat) : Codec {n : Nat // n ≤ hi} :=
   c.refine (· ≤ hi) .lessThanEqual (fun _ => s!"Input should be less than or equal to {hi}")
+    (JsonSchema.withMaximum hi)
 
 /-- `n ≤ s.length` (Pydantic's `min_length`). -/
 abbrev minLength (c : Codec String) (n : Nat) : Codec {s : String // n ≤ s.length} :=
   c.refine (n ≤ ·.length) .stringTooShort
     (fun _ => s!"String should have at least {n} character{if n == 1 then "" else "s"}")
+    (JsonSchema.withMinLength n)
 
 /-- `s.length ≤ n` (Pydantic's `max_length`). -/
 abbrev maxLength (c : Codec String) (n : Nat) : Codec {s : String // s.length ≤ n} :=
   c.refine (·.length ≤ n) .stringTooLong
     (fun _ => s!"String should have at most {n} character{if n == 1 then "" else "s"}")
+    (JsonSchema.withMaxLength n)
 
 /-! ## Lists -/
 
@@ -173,7 +238,11 @@ def list (c : Codec α) : Codec (List α) where
   decode p j := match j with
     | .arr xs => decodeList c p 0 xs.toList
     | j => .fail p .listType "Input should be a valid list" j
+  decodeStrict p j := match j with
+    | .arr xs => decodeList c.strict p 0 xs.toList
+    | j => .fail p .listType "Input should be a valid list" j
   encode l := .arr (l.map c.encode).toArray
+  jsonSchema := JsonSchema.array c.jsonSchema
 
 theorem decodeList_map (c : Codec α) [Lawful c] (p : Path) :
     ∀ (l : List α) (i : Nat), decodeList c p i (l.map c.encode) = .ok l
@@ -188,6 +257,12 @@ instance {c : Codec α} [Lawful c] : Lawful (list c) where
     rw [List.toList_toArray]
     exact decodeList_map c p l 0
 
+instance {c : Codec α} [LawfulStrict c] : LawfulStrict (list c) where
+  roundTripStrict l p := by
+    show decodeList c.strict p 0 (l.map c.strict.encode).toArray.toList = .ok l
+    rw [List.toList_toArray]
+    exact decodeList_map c.strict p l 0
+
 instance {c : Codec α} : NonNull (list c) := ⟨fun _ h => Json.noConfusion h⟩
 
 
@@ -198,9 +273,13 @@ def option (c : Codec α) : Codec (Option α) where
   decode p j := match j with
     | .null => .ok none
     | j => (c.decode p j).map some
+  decodeStrict p j := match j with
+    | .null => .ok none
+    | j => (c.decodeStrict p j).map some
   encode
     | none => .null
     | some a => c.encode a
+  jsonSchema := JsonSchema.nullable c.jsonSchema
 
 instance {c : Codec α} [Lawful c] [NonNull c] : Lawful (option c) where
   roundTrip o p := by
@@ -212,6 +291,21 @@ instance {c : Codec α} [Lawful c] [NonNull c] : Lawful (option c) where
       show (match c.encode a with
         | .null => .ok none
         | j => (c.decode p j).map some) = Validated.ok (some a)
+      revert rt hne
+      generalize c.encode a = j
+      intro rt hne
+      cases j <;> simp_all [Validated.map]
+
+instance {c : Codec α} [LawfulStrict c] [NonNull c] : LawfulStrict (option c) where
+  roundTripStrict o p := by
+    cases o with
+    | none => rfl
+    | some a =>
+      have rt := LawfulStrict.roundTripStrict (c := c) a p
+      have hne := NonNull.encode_ne_null (c := c) a
+      show (match c.encode a with
+        | .null => .ok none
+        | j => (c.decodeStrict p j).map some) = Validated.ok (some a)
       revert rt hne
       generalize c.encode a = j
       intro rt hne

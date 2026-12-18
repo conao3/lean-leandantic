@@ -14,8 +14,12 @@ model is written once, field by field:
 ```
 
 The decoder only sees a `Lookup` (key ↦ value), so keys that the schema does
-not mention can never influence the result (`Local`), and the encoder emits
-exactly the schema keys (`encode_keys`): unknown keys are stripped.
+not mention can never influence the field decoding (`Local`), and the encoder emits
+exactly the schema keys (`encode_keys`): unknown keys are stripped on dump.
+
+Models may optionally forbid extra keys (`ObjCodec.forbidExtra`, checked at the
+`Model.decodeAt` layer) and attach reusable cross-field validators (`ModelCheck`,
+`ObjCodec.withCheck`, `ObjCodec.refine`).
 -/
 
 namespace Leandantic
@@ -24,13 +28,88 @@ open Lean
 /-- Read access to the fields of a JSON object. -/
 abbrev Lookup := String → Option Json
 
+/-- Policy for keys present in a JSON object that are not declared by the model. -/
+inductive ExtraPolicy where
+  /-- Ignore unknown keys on input (and strip them on dump). Default. -/
+  | ignore
+  /-- Reject every unknown key with `ErrorCode.extraForbidden`. -/
+  | forbid
+  deriving DecidableEq, Repr, Inhabited
+
+/-- A reusable cross-field validation rule on a decoded value `α`.
+Returns `#[]` when valid, or one or more `ErrorDetail`s anchored at `p`. -/
+structure ModelCheck (α : Type) where
+  check : Path → α → Array ErrorDetail
+
+namespace ModelCheck
+
+/-- A check that always succeeds. -/
+def empty : ModelCheck α := ⟨fun _ _ => #[]⟩
+
+/-- Turn a decidable predicate on `α` into a reusable `ModelCheck α`. -/
+def ofPred (P : α → Prop) [DecidablePred P] (code : ErrorCode) (msg : α → String)
+    (relLoc : Path := #[]) : ModelCheck α where
+  check p a :=
+    if P a then #[]
+    else #[{ loc := p ++ relLoc, code, msg := msg a }]
+
+/-- Combine two checks, accumulating errors from both. -/
+def and (c1 c2 : ModelCheck α) : ModelCheck α where
+  check p a := c1.check p a ++ c2.check p a
+
+/-- Combine a list of checks in order, accumulating every failure. -/
+def all (cs : List (ModelCheck α)) : ModelCheck α :=
+  cs.foldl and empty
+
+/-- `a` passes `chk` at every path. -/
+def Passes (chk : ModelCheck α) (a : α) : Prop :=
+  ∀ p : Path, chk.check p a = #[]
+
+theorem passes_ofPred_iff {P : α → Prop} [DecidablePred P] {code : ErrorCode}
+    {msg : α → String} {relLoc : Path} {a : α} :
+    (ofPred P code msg relLoc).Passes a ↔ P a := by
+  constructor
+  · intro h
+    have h0 := h #[]
+    simp only [ofPred] at h0
+    by_cases hp : P a
+    · exact hp
+    · simp [hp] at h0
+  · intro hp p
+    simp [ofPred, hp]
+
+theorem passes_and_iff {c1 c2 : ModelCheck α} {a : α} :
+    (c1.and c2).Passes a ↔ c1.Passes a ∧ c2.Passes a := by
+  constructor
+  · intro h
+    refine ⟨fun p => ?_, fun p => ?_⟩
+    · have hp := h p
+      simp only [and, Array.append_eq_empty_iff] at hp
+      exact hp.1
+    · have hp := h p
+      simp only [and, Array.append_eq_empty_iff] at hp
+      exact hp.2
+  · rintro ⟨h1, h2⟩ p
+    simp [and, h1 p, h2 p]
+
+theorem passes_empty (a : α) : (empty : ModelCheck α).Passes a :=
+  fun _ => rfl
+
+end ModelCheck
+
 structure ObjCodec (σ α : Type) where
-  /-- The keys this schema reads and writes, in declaration order. -/
+  /-- The JSON wire keys this schema reads and writes, in declaration order. -/
   keys : List String
   decode : Path → Lookup → Validated α
   encode : σ → List (String × Json)
   /-- Dumping emits exactly the declared keys (so unknown input keys are stripped). -/
   encode_keys : ∀ s, (encode s).map Prod.fst = keys
+  /-- Policy for unknown keys on input (`ignore` by default). -/
+  extra : ExtraPolicy := .ignore
+  /-- JSON Schema property entries `(wireKey, schema)` in declaration order. -/
+  schemaProps : List (String × Json) := []
+  /-- Required JSON wire keys for JSON Schema generation. -/
+  requiredKeys : List String := []
 
 namespace ObjCodec
 
@@ -45,21 +124,79 @@ protected def map (g : α → β) (oc : ObjCodec σ α) : ObjCodec σ β where
   decode p l := (oc.decode p l).map g
   encode := oc.encode
   encode_keys := oc.encode_keys
+  extra := oc.extra
+  schemaProps := oc.schemaProps
+  requiredKeys := oc.requiredKeys
 
 protected def seq (f : ObjCodec σ (α → β)) (x : ObjCodec σ α) : ObjCodec σ β where
   keys := f.keys ++ x.keys
   decode p l := (f.decode p l).seq (x.decode p l)
   encode s := f.encode s ++ x.encode s
   encode_keys s := by simp only [List.map_append, f.encode_keys, x.encode_keys]
+  extra := match f.extra, x.extra with
+    | .forbid, _ => .forbid
+    | _, .forbid => .forbid
+    | .ignore, .ignore => .ignore
+  schemaProps := f.schemaProps ++ x.schemaProps
+  requiredKeys := f.requiredKeys ++ x.requiredKeys
 
 instance : Applicative (ObjCodec σ) where
   pure := ObjCodec.pure
   map := ObjCodec.map
   seq f x := ObjCodec.seq f (x ())
 
+/-- Opt in to rejecting unknown JSON object keys with `extra_forbidden`. -/
+def forbidExtra (oc : ObjCodec σ α) : ObjCodec σ α :=
+  { oc with extra := .forbid }
+
+/-- Change the encoded input type via `f : σ' → σ`. -/
+def contramap (f : σ' → σ) (oc : ObjCodec σ α) : ObjCodec σ' α where
+  keys := oc.keys
+  decode := oc.decode
+  encode s := oc.encode (f s)
+  encode_keys s := oc.encode_keys (f s)
+  extra := oc.extra
+  schemaProps := oc.schemaProps
+  requiredKeys := oc.requiredKeys
+
+/-- Attach a runtime cross-field validator `chk : ModelCheck α`.
+If field decoding succeeds with `a`, `chk.check p a` runs and any failures are
+reported together. Note the proof boundary: because `chk` is not reflected in
+the type `α`, round-trip holds conditionally for values satisfying `chk.Passes`,
+while soundness (`decode = .ok a → chk.check p a = #[]`) holds unconditionally. -/
+def withCheck (oc : ObjCodec σ α) (chk : ModelCheck α) : ObjCodec σ α where
+  keys := oc.keys
+  decode p l :=
+    match oc.decode p l with
+    | .ok a =>
+      let es := chk.check p a
+      if es.isEmpty then .ok a else .err es
+    | .err e => .err e
+  encode := oc.encode
+  encode_keys := oc.encode_keys
+  extra := oc.extra
+  schemaProps := oc.schemaProps
+  requiredKeys := oc.requiredKeys
+
+/-- Attach a proof-carrying cross-field refinement `P : α → Prop`, producing
+`{a // P a}`. Because every value of `{a // P a}` carries a proof of `P`,
+unconditional `RoundTrip` holds when paired with `contramap Subtype.val`. -/
+def refine (oc : ObjCodec σ α) (P : α → Prop) [DecidablePred P] (code : ErrorCode)
+    (msg : α → String) (relLoc : Path := #[]) : ObjCodec σ {a // P a} where
+  keys := oc.keys
+  decode p l :=
+    match oc.decode p l with
+    | .ok a => if h : P a then .ok ⟨a, h⟩ else .fail (p ++ relLoc) code (msg a)
+    | .err e => .err e
+  encode := oc.encode
+  encode_keys := oc.encode_keys
+  extra := oc.extra
+  schemaProps := oc.schemaProps
+  requiredKeys := oc.requiredKeys
+
 end ObjCodec
 
-/-- A required field. -/
+/-- A required field (the wire key may be a JSON alias different from the Lean field name). -/
 def field (key : String) (c : Codec β) (get : σ → β) : ObjCodec σ β where
   keys := [key]
   decode p l := match l key with
@@ -67,6 +204,8 @@ def field (key : String) (c : Codec β) (get : σ → β) : ObjCodec σ β where
     | none => .fail (p.push (.key key)) .missing "Field required"
   encode s := [(key, c.encode (get s))]
   encode_keys _ := rfl
+  schemaProps := [(key, c.jsonSchema)]
+  requiredKeys := [key]
 
 /-- A field with a default used when the key is absent. -/
 def fieldD (key : String) (c : Codec β) (default : β) (get : σ → β) : ObjCodec σ β where
@@ -76,6 +215,8 @@ def fieldD (key : String) (c : Codec β) (default : β) (get : σ → β) : ObjC
     | none => .ok default
   encode s := [(key, c.encode (get s))]
   encode_keys _ := rfl
+  schemaProps := [(key, JsonSchema.withDefault (c.encode default) c.jsonSchema)]
+  requiredKeys := []
 
 /-- An optional field: absent or `null` both mean `none`. -/
 abbrev optField (key : String) (c : Codec β) (get : σ → Option β) : ObjCodec σ (Option β) :=
@@ -90,7 +231,12 @@ def RoundTrip (oc : ObjCodec σ α) (f : σ → α) : Prop :=
   ∀ (s : σ) (p : Path) (look : Lookup),
     (∀ kv ∈ oc.encode s, look kv.1 = some kv.2) → oc.decode p look = .ok (f s)
 
-/-- Decoding only depends on the declared keys: unknown keys are ignored. -/
+/-- Conditional round-trip law for models carrying runtime cross-field checks `P`. -/
+def RoundTripWhen (oc : ObjCodec σ α) (P : σ → Prop) (f : σ → α) : Prop :=
+  ∀ (s : σ) (p : Path) (look : Lookup),
+    P s → (∀ kv ∈ oc.encode s, look kv.1 = some kv.2) → oc.decode p look = .ok (f s)
+
+/-- Decoding only depends on the declared keys: unknown keys are ignored by `decode`. -/
 def Local (oc : ObjCodec σ α) : Prop :=
   ∀ (p : Path) (l l' : Lookup), (∀ k ∈ oc.keys, l k = l' k) → oc.decode p l = oc.decode p l'
 
@@ -131,7 +277,57 @@ theorem fieldD' (key : String) (c : Codec β) [Codec.Lawful c] (d : β) (get : �
   have hk : look key = some (c.encode (get s)) := hl _ (List.mem_singleton.mpr rfl)
   simp only [fieldD, hk, Codec.Lawful.roundTrip]
 
+theorem forbidExtra' {oc : ObjCodec σ α} {f : σ → α} (h : RoundTrip oc f) :
+    RoundTrip oc.forbidExtra f := h
+
+theorem contramap' {oc : ObjCodec σ α} {g : σ → α} (f : σ' → σ) (h : RoundTrip oc g) :
+    RoundTrip (oc.contramap f) (fun s => g (f s)) :=
+  fun s p look hl => h (f s) p look hl
+
+theorem refine' {oc : ObjCodec σ α} {f : σ → α} (P : α → Prop) [DecidablePred P]
+    (code : ErrorCode) (msg : α → String) (relLoc : Path := #[])
+    (h : RoundTrip oc f) (hP : ∀ s, P (f s)) :
+    RoundTrip (oc.refine P code msg relLoc) (fun s => ⟨f s, hP s⟩) := by
+  intro s p look hl
+  simp only [ObjCodec.refine, h s p look hl, hP s, dite_true]
+
 end RoundTrip
+
+namespace RoundTripWhen
+
+theorem withCheck' {oc : ObjCodec σ α} {f : σ → α} (chk : ModelCheck α) (h : RoundTrip oc f) :
+    RoundTripWhen (oc.withCheck chk) (fun s => chk.Passes (f s)) f := by
+  intro s p look hpass hl
+  simp only [ObjCodec.withCheck, h s p look hl, hpass p, Array.isEmpty_empty, ite_true]
+
+theorem forbidExtra' {oc : ObjCodec σ α} {P : σ → Prop} {f : σ → α}
+    (h : RoundTripWhen oc P f) : RoundTripWhen oc.forbidExtra P f := h
+
+end RoundTripWhen
+
+/-- Soundness of `withCheck`: any accepted value passes `chk` at `p`. -/
+theorem decode_withCheck_ok {oc : ObjCodec σ α} {chk : ModelCheck α} {p : Path} {l : Lookup}
+    {a : α} (h : (oc.withCheck chk).decode p l = .ok a) : chk.check p a = #[] := by
+  simp only [ObjCodec.withCheck] at h
+  cases hd : oc.decode p l with
+  | err e => simp [hd] at h
+  | ok a' =>
+    simp only [hd] at h
+    split at h
+    · rename_i hemp
+      cases h
+      exact Array.isEmpty_iff.mp hemp
+    · cases h
+
+/-- Soundness of `withCheck` for a predicate check: any accepted value satisfies `P`. -/
+theorem decode_withCheck_ofPred_ok {oc : ObjCodec σ α} {P : α → Prop} [DecidablePred P]
+    {code : ErrorCode} {msg : α → String} {relLoc : Path} {p : Path} {l : Lookup} {a : α}
+    (h : (oc.withCheck (ModelCheck.ofPred P code msg relLoc)).decode p l = .ok a) : P a := by
+  have hchk := decode_withCheck_ok h
+  simp only [ModelCheck.ofPred] at hchk
+  by_cases hp : P a
+  · exact hp
+  · simp [hp] at hchk
 
 namespace Local
 
@@ -160,15 +356,31 @@ theorem fieldD' (key : String) (c : Codec β) (d : β) (get : σ → β) :
   have h : l key = l' key := hk key (List.mem_singleton.mpr rfl)
   simp only [fieldD, h]
 
+theorem forbidExtra' {oc : ObjCodec σ α} (h : Local oc) : Local oc.forbidExtra := h
+
+theorem contramap' {oc : ObjCodec σ α} (f : σ' → σ) (h : Local oc) : Local (oc.contramap f) := h
+
+theorem withCheck' {oc : ObjCodec σ α} (chk : ModelCheck α) (h : Local oc) :
+    Local (oc.withCheck chk) := by
+  intro p l l' hk
+  simp only [ObjCodec.withCheck, h p l l' hk]
+
+theorem refine' {oc : ObjCodec σ α} (P : α → Prop) [DecidablePred P] (code : ErrorCode)
+    (msg : α → String) (relLoc : Path := #[]) (h : Local oc) :
+    Local (oc.refine P code msg relLoc) := by
+  intro p l l' hk
+  simp only [ObjCodec.refine, h p l l' hk]
+
 end Local
 
 end ObjCodec
 
 /-- Proves `RoundTrip schema id` for a schema built from `<$>`, `<*>`, `field`, `fieldD`,
-`optField` and `pure`. -/
+`optField`, `forbidExtra`, `contramap` and `pure`. -/
 macro "leandantic_roundtrip" : tactic => `(tactic| (
   apply ObjCodec.RoundTrip.ofEq
   · repeat (first
+      | apply ObjCodec.RoundTrip.forbidExtra'
       | apply ObjCodec.RoundTrip.seq'
       | apply ObjCodec.RoundTrip.map'
       | apply ObjCodec.RoundTrip.field'
@@ -176,9 +388,13 @@ macro "leandantic_roundtrip" : tactic => `(tactic| (
       | apply ObjCodec.RoundTrip.pure')
   · intro s; rfl))
 
-/-- Proves `Local schema` for a schema built from the same combinators. -/
+/-- Proves `Local schema` for a schema built from the same combinators (plus `withCheck`/`refine`). -/
 macro "leandantic_local" : tactic => `(tactic| (
   repeat (first
+    | apply ObjCodec.Local.forbidExtra'
+    | apply ObjCodec.Local.withCheck'
+    | apply ObjCodec.Local.refine'
+    | apply ObjCodec.Local.contramap'
     | apply ObjCodec.Local.seq'
     | apply ObjCodec.Local.map'
     | apply ObjCodec.Local.field'

@@ -49,6 +49,8 @@ inductive ErrorCode where
   | stringTooLong
   | jsonTooDeep
   | jsonExponentTooLarge
+  | extraForbidden
+  | valueError
   | custom (name : String)
   deriving DecidableEq, Repr, Inhabited
 
@@ -68,6 +70,8 @@ def ErrorCode.toString : ErrorCode → String
   | .stringTooLong => "string_too_long"
   | .jsonTooDeep => "json_too_deep"
   | .jsonExponentTooLarge => "json_exponent_too_large"
+  | .extraForbidden => "extra_forbidden"
+  | .valueError => "value_error"
   | .custom n => n
 
 instance : ToString ErrorCode := ⟨ErrorCode.toString⟩
