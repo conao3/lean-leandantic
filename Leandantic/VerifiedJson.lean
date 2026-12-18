@@ -4,10 +4,9 @@ import Leandantic.Model
 /-!
 # Verified JSON string round-trip subset
 
-`Lean.Json.parse` (`Lean.Json.Parser.anyCore`) and `Lean.Json.compress` (`Lean.Json.render`)
-are `partial` in Lean 4.35.0, so the kernel cannot unfold them to prove an unconditional
-string-level round-trip theorem for `Model.validateJson (Model.dumpJson a)` without adding
-an axiom.
+The ordinary JSON path uses a partial parser and renderer and configurable
+input limits. This module proves a separate string round trip with a total
+parser and printer.
 
 This module provides a **total** JSON AST (`VJson`), printer (`print`), and
 parser (`parse`) with **no new axioms** (only Lean's standard axioms `propext`,

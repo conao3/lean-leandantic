@@ -41,7 +41,7 @@ def validateJson (a : TypeAdapter α) (s : String) : Except ValidationError α :
   | .error e => .error { title := a.title, errors := #[e] }
 
 def dumpJsonValue (a : TypeAdapter α) (v : α) : Json := a.codec.encode v
-def dumpJson (a : TypeAdapter α) (v : α) : String := (a.dumpJsonValue v).compress
+def dumpJson (a : TypeAdapter α) (v : α) : String := JsonOutput.render (a.dumpJsonValue v)
 def jsonSchema (a : TypeAdapter α) : Json :=
   JsonSchema.setProp "$schema" (.str JsonSchema.draft202012) a.codec.jsonSchema
 

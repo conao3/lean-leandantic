@@ -4,6 +4,14 @@ open Leandantic
 
 namespace Tests.Formats
 
+leandantic_model Amounts where
+  prices as "pr\"ices" : List Lean.JsonNumber
+  tax : Lean.JsonNumber := ⟨0, 13⟩
+  note : String := "a\n\x00日本"
+
+private def exact (a b : Lean.JsonNumber) : Bool :=
+  a.mantissa == b.mantissa && a.exponent == b.exponent
+
 def run (ref : IO.Ref Stats) : IO Unit := do
   IO.println "== type shorthand, wire formats, maps, and Unicode =="
   check ref "signed integer decodes large negatives without machine overflow"
@@ -21,6 +29,24 @@ def run (ref : IO.Ref Stats) : IO Unit := do
      | .ok m => m.mantissa == n.mantissa && m.exponent == n.exponent &&
        (Codec.decimal.decode #[] (.str "-1.25")).errors.size == 1
      | .err _ => false)
+  let values : List Lean.JsonNumber := [⟨-1200, 2⟩, ⟨0, 13⟩, ⟨-1, 2⟩, ⟨10, 17⟩,
+    ⟨1, 400⟩, ⟨-201, 401⟩, ⟨0, 4495⟩]
+  let amounts : Amounts := { prices := values }
+  check ref "runtime model output preserves nested decimal scales and string escapes" <|
+    amounts.dumpJson.contains "-12.00" &&
+      (Amounts.validateJson amounts.dumpJson).toOption.any fun a =>
+        a.prices.length == values.length && (a.prices.zip values).all (fun (x,y) => exact x y) &&
+        exact a.tax amounts.tax && a.note == amounts.note
+  check ref "schema preserves the scale of a zero default" <|
+    match Lean.Json.parse Amounts.jsonSchemaString >>= (·.getObjVal? "properties") >>=
+        (·.getObjVal? "tax") >>= (·.getObjVal? "default") with
+    | .ok (.num n) => exact n amounts.tax
+    | _ => false
+  let decimals := TypeAdapter.ofType Lean.JsonNumber
+  check ref "adapter decimal rendering respects the default exponent and digit limits" <|
+    values.all fun x => (decimals.validateJson (decimals.dumpJson x)).toOption.any (exact x)
+  check ref "arbitrarily large scales remain compact" <|
+    decimals.dumpJson ⟨1, 1000000000000⟩ == "1e-1000000000000"
   let acceptsFormat := fun {α : Type} (c : Codec α) (s : String) => (c.decodeStrict #[] (.str s)).errors.isEmpty
   check ref "date: Gregorian leap year and calendar bounds"
     (["2000-02-29", "2024-02-29", "0001-01-01"].all (acceptsFormat Codec.date) &&

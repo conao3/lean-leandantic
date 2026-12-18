@@ -1,5 +1,6 @@
 import Leandantic.Object
 import Leandantic.JsonInput
+import Leandantic.JsonOutput
 import Std.Data.TreeMap.Raw.Lemmas
 import Std.Data.TreeMap.Raw.WF
 
@@ -89,7 +90,7 @@ def validateJsonWithOptions (opts : JsonInputOptions) (s : String) : Except Vali
 def validateJson (s : String) : Except ValidationError α := validateJsonWith {} s
 
 /-- Dump to a compact JSON string. -/
-def dumpJson (a : α) : String := (dumpJsonValue a).compress
+def dumpJson (a : α) : String := JsonOutput.render (dumpJsonValue a)
 
 /-- Inline JSON Schema object for nested `Codec.model` references (without `$schema`). -/
 def jsonSchemaInline : Json :=
@@ -102,7 +103,7 @@ def jsonSchema : Json :=
   JsonSchema.object (name α) s.schemaProps s.requiredKeys (s.extra == .ignore) (includeDraft := true)
 
 /-- Pretty-printed JSON Schema string. -/
-def jsonSchemaString : String := (jsonSchema (α := α)).pretty
+def jsonSchemaString : String := JsonOutput.render (jsonSchema (α := α)) (pretty := true)
 
 /-! ## Theorems -/
 
@@ -309,10 +310,7 @@ theorem validate_rejects_unknown (kvs : Std.TreeMap.Raw String Json compare) (hw
     simp only [ValidationError.codes, Array.toList_append, List.map_append, List.mem_append]
     exact Or.inr hcode
 
-/-- **Explicit-assumption string round trip for `Lean.Json.parse` / `Lean.Json.compress`**:
-In Lean 4.35.0, both `Lean.Json.Parser.anyCore` and `Lean.Json.compress` are `partial def`
-(`opaque` to the kernel), so `Lean.Json.parse (j.compress) = .ok j` cannot be proved
-without new axioms. This theorem cleanly isolates the two external requirements:
+/-- The runtime parser and renderer are partial. The string theorem requires
 1. `hlim`: `lim.scan (dumpJson a) = none` (the dumped JSON fits within `lim`), and
 2. `hparse`: `Lean.Json.parse (dumpJson a) = .ok (dumpJsonValue a)`.
 For a kernel-verified string round trip with no parser/printer assumption and no new axioms, see
