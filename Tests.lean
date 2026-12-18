@@ -7,6 +7,7 @@ import Tests.JsonInput
 import Tests.Adapter
 import Tests.Ergonomics
 import Tests.Checked
+import Tests.Certified
 
 /-! Run all sections in one executable so a failed check fails `lake test`. -/
 
@@ -22,6 +23,7 @@ def main : IO UInt32 := do
   Tests.Adapter.run ref
   Tests.Ergonomics.run ref
   Tests.Checked.run ref
+  Tests.Certified.run ref
 
   let s ← ref.get
   IO.println s!"\n{s.passed} passed, {s.failed} failed"
