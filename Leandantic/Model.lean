@@ -24,6 +24,7 @@ class Model (α : Type) where
 discharged by `leandantic_lawful`. -/
 class LawfulModel (α : Type) [Model α] : Prop where
   roundTrip : (Model.schema (α := α)).RoundTrip id
+  roundTripStrict : (Model.schema (α := α)).RoundTripStrict id
   keysNodup : (Model.schema (α := α)).keys.Nodup
   isLocal : (Model.schema (α := α)).Local
 
@@ -49,6 +50,17 @@ def checkExtraKeys (keys : List String) (p : Path)
 def decodeAt (p : Path) : Json → Validated α
   | .obj kvs =>
     let base := (schema (α := α)).decode p (objLookup kvs)
+    match (schema (α := α)).extra with
+    | .ignore => base
+    | .forbid => (base.map fun a _ => a).seq (checkExtraKeys (schema (α := α)).keys p kvs)
+  | j => .fail p .modelType "Input should be a valid object" j
+
+/-- Strictly validate a JSON value at a location (used when a strict outer model
+decodes a nested `Codec.model`, preserving the nested model's declared `extra`
+policy, aliases, and cross-field checks while disabling lax primitive coercions). -/
+def decodeAtStrict (p : Path) : Json → Validated α
+  | .obj kvs =>
+    let base := (schema (α := α)).decodeStrict p (objLookup kvs)
     match (schema (α := α)).extra with
     | .ignore => base
     | .forbid => (base.map fun a _ => a).seq (checkExtraKeys (schema (α := α)).keys p kvs)
@@ -190,6 +202,24 @@ theorem decodeAt_dumpJsonValue (a : α) (p : Path) : decodeAt p (dumpJsonValue a
   · exact LawfulModel.keysNodup
   · trivial
 
+/-- **Strict round trip on `Lean.Json`**: strictly validating a dumped value gives the
+value back, at any location (holds for both `ExtraPolicy.ignore` and `ExtraPolicy.forbid`). -/
+theorem decodeAtStrict_dumpJsonValue (a : α) (p : Path) :
+    decodeAtStrict p (dumpJsonValue a) = .ok a := by
+  have hbase : (schema (α := α)).decodeStrict p
+      (objLookup (Std.TreeMap.Raw.ofList ((schema (α := α)).encode a) compare)) = .ok a := by
+    apply LawfulModel.roundTripStrict a p
+    apply objLookup_mkObj
+    rw [(schema (α := α)).encode_keys]
+    exact LawfulModel.keysNodup
+  simp only [decodeAtStrict, dumpJsonValue, Json.mkObj]
+  cases hex : (schema (α := α)).extra with
+  | ignore => exact hbase
+  | forbid =>
+    have hchk := checkExtraKeys_ofList (schema (α := α)).keys p ((schema (α := α)).encode a)
+      ((schema (α := α)).encode_keys a)
+    simp [hbase, hchk, Validated.map, Validated.seq]
+
 /-- **Round trip on `Lean.Json`**: `validate (dumpJsonValue a) = .ok a`. -/
 theorem validate_dumpJsonValue (a : α) : validate (dumpJsonValue a) = .ok a := by
   simp only [validate, decodeAt_dumpJsonValue, Validated.toExcept]
@@ -274,8 +304,8 @@ In Lean 4.35.0, both `Lean.Json.Parser.anyCore` and `Lean.Json.compress` are `pa
 without new axioms. This theorem cleanly isolates the two external requirements:
 1. `hlim`: `lim.scan (dumpJson a) = none` (the dumped JSON fits within `lim`), and
 2. `hparse`: `Lean.Json.parse (dumpJson a) = .ok (dumpJsonValue a)`.
-For a fully kernel-verified string round trip with no parser/printer assumption, see
-`Leandantic.StringRoundTrip`. -/
+For a kernel-verified string round trip with no parser/printer assumption and no new axioms, see
+`Leandantic.VerifiedJson`. -/
 theorem validateJsonWith_dumpJson_of (lim : JsonLimits) (a : α)
     (hlim : lim.scan (dumpJson a) = none)
     (hparse : Json.parse (dumpJson a) = .ok (dumpJsonValue a)) :
@@ -293,7 +323,7 @@ end Model
 /-- Nested model codec. -/
 def Codec.model (α : Type) [Model α] : Codec α where
   decode := Model.decodeAt
-  decodeStrict := Model.decodeAt
+  decodeStrict := Model.decodeAtStrict
   encode := Model.dumpJsonValue
   jsonSchema := Model.jsonSchemaInline (α := α)
 
@@ -301,16 +331,19 @@ instance {α : Type} [Model α] [LawfulModel α] : Codec.Lawful (Codec.model α)
   ⟨Model.decodeAt_dumpJsonValue⟩
 
 instance {α : Type} [Model α] [LawfulModel α] : Codec.LawfulStrict (Codec.model α) :=
-  ⟨Model.decodeAt_dumpJsonValue⟩
+  ⟨Model.decodeAtStrict_dumpJsonValue⟩
 
 instance {α : Type} [Model α] : Codec.NonNull (Codec.model α) := ⟨fun _ h => Json.noConfusion h⟩
 
 /-- Discharge `LawfulModel T` for a schema `s` built from the combinators. -/
 macro "leandantic_lawful " s:ident : tactic => `(tactic| (
-  refine ⟨?_, ?_, ?_⟩
+  refine ⟨?_, ?_, ?_, ?_⟩
   · show ObjCodec.RoundTrip $s id
     unfold $s:ident
     leandantic_roundtrip
+  · show ObjCodec.RoundTripStrict $s id
+    unfold $s:ident
+    leandantic_roundtrip_strict
   · show List.Nodup (ObjCodec.keys $s)
     decide
   · show ObjCodec.Local $s

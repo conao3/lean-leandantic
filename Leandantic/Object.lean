@@ -104,6 +104,8 @@ structure ObjCodec (σ α : Type) where
   encode : σ → List (String × Json)
   /-- Dumping emits exactly the declared keys (so unknown input keys are stripped). -/
   encode_keys : ∀ s, (encode s).map Prod.fst = keys
+  /-- Strict field decoder (propagated through nested `Codec.model` values). -/
+  decodeStrict : Path → Lookup → Validated α := decode
   /-- Policy for unknown keys on input (`ignore` by default). -/
   extra : ExtraPolicy := .ignore
   /-- JSON Schema property entries `(wireKey, schema)` in declaration order. -/
@@ -116,12 +118,14 @@ namespace ObjCodec
 protected def pure (a : α) : ObjCodec σ α where
   keys := []
   decode _ _ := .ok a
+  decodeStrict _ _ := .ok a
   encode _ := []
   encode_keys _ := rfl
 
 protected def map (g : α → β) (oc : ObjCodec σ α) : ObjCodec σ β where
   keys := oc.keys
   decode p l := (oc.decode p l).map g
+  decodeStrict p l := (oc.decodeStrict p l).map g
   encode := oc.encode
   encode_keys := oc.encode_keys
   extra := oc.extra
@@ -131,6 +135,7 @@ protected def map (g : α → β) (oc : ObjCodec σ α) : ObjCodec σ β where
 protected def seq (f : ObjCodec σ (α → β)) (x : ObjCodec σ α) : ObjCodec σ β where
   keys := f.keys ++ x.keys
   decode p l := (f.decode p l).seq (x.decode p l)
+  decodeStrict p l := (f.decodeStrict p l).seq (x.decodeStrict p l)
   encode s := f.encode s ++ x.encode s
   encode_keys s := by simp only [List.map_append, f.encode_keys, x.encode_keys]
   extra := match f.extra, x.extra with
@@ -153,6 +158,7 @@ def forbidExtra (oc : ObjCodec σ α) : ObjCodec σ α :=
 def contramap (f : σ' → σ) (oc : ObjCodec σ α) : ObjCodec σ' α where
   keys := oc.keys
   decode := oc.decode
+  decodeStrict := oc.decodeStrict
   encode s := oc.encode (f s)
   encode_keys s := oc.encode_keys (f s)
   extra := oc.extra
@@ -168,6 +174,12 @@ def withCheck (oc : ObjCodec σ α) (chk : ModelCheck α) : ObjCodec σ α where
   keys := oc.keys
   decode p l :=
     match oc.decode p l with
+    | .ok a =>
+      let es := chk.check p a
+      if es.isEmpty then .ok a else .err es
+    | .err e => .err e
+  decodeStrict p l :=
+    match oc.decodeStrict p l with
     | .ok a =>
       let es := chk.check p a
       if es.isEmpty then .ok a else .err es
@@ -188,6 +200,10 @@ def refine (oc : ObjCodec σ α) (P : α → Prop) [DecidablePred P] (code : Err
     match oc.decode p l with
     | .ok a => if h : P a then .ok ⟨a, h⟩ else .fail (p ++ relLoc) code (msg a)
     | .err e => .err e
+  decodeStrict p l :=
+    match oc.decodeStrict p l with
+    | .ok a => if h : P a then .ok ⟨a, h⟩ else .fail (p ++ relLoc) code (msg a)
+    | .err e => .err e
   encode := oc.encode
   encode_keys := oc.encode_keys
   extra := oc.extra
@@ -202,6 +218,9 @@ def field (key : String) (c : Codec β) (get : σ → β) : ObjCodec σ β where
   decode p l := match l key with
     | some j => c.decode (p.push (.key key)) j
     | none => .fail (p.push (.key key)) .missing "Field required"
+  decodeStrict p l := match l key with
+    | some j => c.decodeStrict (p.push (.key key)) j
+    | none => .fail (p.push (.key key)) .missing "Field required"
   encode s := [(key, c.encode (get s))]
   encode_keys _ := rfl
   schemaProps := [(key, c.jsonSchema)]
@@ -212,6 +231,9 @@ def fieldD (key : String) (c : Codec β) (default : β) (get : σ → β) : ObjC
   keys := [key]
   decode p l := match l key with
     | some j => c.decode (p.push (.key key)) j
+    | none => .ok default
+  decodeStrict p l := match l key with
+    | some j => c.decodeStrict (p.push (.key key)) j
     | none => .ok default
   encode s := [(key, c.encode (get s))]
   encode_keys _ := rfl
@@ -230,6 +252,11 @@ namespace ObjCodec
 def RoundTrip (oc : ObjCodec σ α) (f : σ → α) : Prop :=
   ∀ (s : σ) (p : Path) (look : Lookup),
     (∀ kv ∈ oc.encode s, look kv.1 = some kv.2) → oc.decode p look = .ok (f s)
+
+/-- Strict decoding of any lookup that contains the dumped pairs of `s` yields `f s`. -/
+def RoundTripStrict (oc : ObjCodec σ α) (f : σ → α) : Prop :=
+  ∀ (s : σ) (p : Path) (look : Lookup),
+    (∀ kv ∈ oc.encode s, look kv.1 = some kv.2) → oc.decodeStrict p look = .ok (f s)
 
 /-- Conditional round-trip law for models carrying runtime cross-field checks `P`. -/
 def RoundTripWhen (oc : ObjCodec σ α) (P : σ → Prop) (f : σ → α) : Prop :=
@@ -292,6 +319,59 @@ theorem refine' {oc : ObjCodec σ α} {f : σ → α} (P : α → Prop) [Decidab
   simp only [ObjCodec.refine, h s p look hl, hP s, dite_true]
 
 end RoundTrip
+
+namespace RoundTripStrict
+
+theorem ofEq {oc : ObjCodec σ σ} {f : σ → σ} (h : RoundTripStrict oc f) (heq : ∀ s, f s = s) :
+    RoundTripStrict oc id := by
+  intro s p look hl
+  rw [h s p look hl, heq s]; rfl
+
+theorem pure' (a : α) : RoundTripStrict (Pure.pure a : ObjCodec σ α) (fun _ => a) :=
+  fun _ _ _ _ => rfl
+
+theorem map' {oc : ObjCodec σ α} {f : σ → α} (g : α → β) (h : RoundTripStrict oc f) :
+    RoundTripStrict (g <$> oc) (fun s => g (f s)) := by
+  intro s p look hl
+  show (oc.decodeStrict p look).map g = _
+  rw [h s p look hl]; rfl
+
+theorem seq' {fa : ObjCodec σ (α → β)} {ox : ObjCodec σ α} {ff : σ → α → β} {fx : σ → α}
+    (hf : RoundTripStrict fa ff) (hx : RoundTripStrict ox fx) :
+    RoundTripStrict (fa <*> ox) (fun s => ff s (fx s)) := by
+  intro s p look hl
+  show (fa.decodeStrict p look).seq (ox.decodeStrict p look) = _
+  rw [hf s p look (fun kv h => hl kv (List.mem_append_left _ h)),
+      hx s p look (fun kv h => hl kv (List.mem_append_right _ h))]
+  rfl
+
+theorem field' (key : String) (c : Codec β) [Codec.LawfulStrict c] (get : σ → β) :
+    RoundTripStrict (field key c get) get := by
+  intro s p look hl
+  have hk : look key = some (c.encode (get s)) := hl _ (List.mem_singleton.mpr rfl)
+  simp only [field, hk, Codec.LawfulStrict.roundTripStrict]
+
+theorem fieldD' (key : String) (c : Codec β) [Codec.LawfulStrict c] (d : β) (get : σ → β) :
+    RoundTripStrict (fieldD key c d get) get := by
+  intro s p look hl
+  have hk : look key = some (c.encode (get s)) := hl _ (List.mem_singleton.mpr rfl)
+  simp only [fieldD, hk, Codec.LawfulStrict.roundTripStrict]
+
+theorem forbidExtra' {oc : ObjCodec σ α} {f : σ → α} (h : RoundTripStrict oc f) :
+    RoundTripStrict oc.forbidExtra f := h
+
+theorem contramap' {oc : ObjCodec σ α} {g : σ → α} (f : σ' → σ) (h : RoundTripStrict oc g) :
+    RoundTripStrict (oc.contramap f) (fun s => g (f s)) :=
+  fun s p look hl => h (f s) p look hl
+
+theorem refine' {oc : ObjCodec σ α} {f : σ → α} (P : α → Prop) [DecidablePred P]
+    (code : ErrorCode) (msg : α → String) (relLoc : Path := #[])
+    (h : RoundTripStrict oc f) (hP : ∀ s, P (f s)) :
+    RoundTripStrict (oc.refine P code msg relLoc) (fun s => ⟨f s, hP s⟩) := by
+  intro s p look hl
+  simp only [ObjCodec.refine, h s p look hl, hP s, dite_true]
+
+end RoundTripStrict
 
 namespace RoundTripWhen
 
@@ -386,6 +466,18 @@ macro "leandantic_roundtrip" : tactic => `(tactic| (
       | apply ObjCodec.RoundTrip.field'
       | apply ObjCodec.RoundTrip.fieldD'
       | apply ObjCodec.RoundTrip.pure')
+  · intro s; rfl))
+
+/-- Proves `RoundTripStrict schema id` for a schema built from the same combinators. -/
+macro "leandantic_roundtrip_strict" : tactic => `(tactic| (
+  apply ObjCodec.RoundTripStrict.ofEq
+  · repeat (first
+      | apply ObjCodec.RoundTripStrict.forbidExtra'
+      | apply ObjCodec.RoundTripStrict.seq'
+      | apply ObjCodec.RoundTripStrict.map'
+      | apply ObjCodec.RoundTripStrict.field'
+      | apply ObjCodec.RoundTripStrict.fieldD'
+      | apply ObjCodec.RoundTripStrict.pure')
   · intro s; rfl))
 
 /-- Proves `Local schema` for a schema built from the same combinators (plus `withCheck`/`refine`). -/
