@@ -236,21 +236,32 @@ theorem dumpJsonValue_keys (a : α) :
     ((schema (α := α)).encode a).map Prod.fst = (schema (α := α)).keys :=
   (schema (α := α)).encode_keys a
 
+omit [LawfulModel α] in
 /-- **Unknown keys are ignored** (for models with `ExtraPolicy.ignore`): adding a key
 that the schema does not declare to a well-formed JSON object never changes the
 validation result. -/
-theorem validate_insert_unknown (kvs : Std.TreeMap.Raw String Json compare) (hwf : kvs.WF)
+theorem validate_insert_unknown_of_local (locality : (schema (α := α)).Local)
+    (kvs : Std.TreeMap.Raw String Json compare) (hwf : kvs.WF)
     (k : String) (v : Json) (hk : k ∉ (schema (α := α)).keys)
     (hextra : (schema (α := α)).extra = .ignore := by rfl) :
     validate (α := α) (.obj (kvs.insert k v)) = validate (.obj kvs) := by
   simp only [validate, decodeAt, hextra]
-  rw [LawfulModel.isLocal (α := α) #[] (objLookup (kvs.insert k v)) (objLookup kvs)]
+  rw [locality #[] (objLookup (kvs.insert k v)) (objLookup kvs)]
   intro k' hk'
   simp only [objLookup]
   rw [Std.TreeMap.Raw.getElem?_insert hwf]
   have hne : compare k k' ≠ .eq := fun h =>
     hk (Std.LawfulEqCmp.compare_eq_iff_eq.mp h ▸ hk')
   simp only [hne, ite_false]
+
+/-- **Unknown keys are ignored** (for models with `ExtraPolicy.ignore`): adding a key
+that the schema does not declare to a well-formed JSON object never changes the
+validation result. -/
+theorem validate_insert_unknown (kvs : Std.TreeMap.Raw String Json compare) (hwf : kvs.WF)
+    (k : String) (v : Json) (hk : k ∉ (schema (α := α)).keys)
+    (hextra : (schema (α := α)).extra = .ignore := by rfl) :
+    validate (α := α) (.obj (kvs.insert k v)) = validate (.obj kvs) :=
+  validate_insert_unknown_of_local LawfulModel.isLocal kvs hwf k v hk hextra
 
 omit [LawfulModel α] in
 /-- **Unknown keys are rejected** (for models with `ExtraPolicy.forbid`): inserting any

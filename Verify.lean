@@ -104,3 +104,12 @@ leandantic_model DuplicateAliasTest where
   { n // 1 ≤ Codec.NatValue.get n } -/
 #guard_msgs in
 example : codec_type% (Codec.nat.atLeast 1) := field_default% (0)
+
+#print axioms Windows.roundtrip
+#print axioms Windows.schema_at_valid
+#print axioms Windows.validate_ignores_unknown
+#print axioms Batch.schema_at_valid
+#print axioms ProfileWire.validate_dumpJsonValue
+example : Codec.LawfulStrict (Codec.stringMap Codec.decimal) := inferInstance
+example : Codec.Lawful Codec.dateTime := inferInstance
+example : Codec.LawfulStrict Codec.uuid := inferInstance

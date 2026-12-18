@@ -17,7 +17,7 @@ produced by Leandantic models:
 - `Bool` (`true`, `false`)
 - non-negative integers (`Nat`, corresponding to `Json.num ⟨Int.ofNat n, 0⟩`,
   rejecting RFC 8259 leading zeros such as `01`)
-- strings over `SafeChar` (printable ASCII `0x20..0x7E` plus `\n`, `\r`, `\t`, with standard
+- strings over `SafeChar` (Unicode scalar values from U+0020 plus `\n`, `\r`, `\t`, with standard
   JSON escaping for `\"`, `\\`, `\n`, `\r`, `\t`; the parser rejects raw unescaped
   control characters `< 0x20` in both string values and object keys)
 - arrays of `VJson`
@@ -38,9 +38,9 @@ namespace Leandantic.VerifiedJson
 open Lean
 
 /-- Characters supported by the verified JSON string codec:
-    printable ASCII (`0x20`–`0x7E`) plus `\n`, `\r`, `\t`. -/
+    Unicode scalar values from U+0020 plus `\n`, `\r`, `\t`. -/
 def SafeChar (c : Char) : Prop :=
-  (' ' ≤ c ∧ c ≤ '~') ∨ c = '\n' ∨ c = '\r' ∨ c = '\t'
+  ' ' ≤ c ∨ c = '\n' ∨ c = '\r' ∨ c = '\t'
 
 /-- A string whose characters are all `SafeChar`. -/
 def SafeString (s : String) : Prop :=
@@ -48,10 +48,10 @@ def SafeString (s : String) : Prop :=
 
 /-- Decidable check for `SafeChar`. -/
 def isSafeChar (c : Char) : Bool :=
-  (' ' ≤ c && c ≤ '~') || c == '\n' || c == '\r' || c == '\t'
+  (' ' ≤ c) || c == '\n' || c == '\r' || c == '\t'
 
 theorem isSafeChar_iff (c : Char) : isSafeChar c = true ↔ SafeChar c := by
-  simp only [isSafeChar, SafeChar, Bool.or_eq_true, Bool.and_eq_true,
+  simp only [isSafeChar, SafeChar, Bool.or_eq_true,
     decide_eq_true_eq, beq_iff_eq]
   constructor
   · rintro (((h | h) | h) | h)
@@ -143,7 +143,7 @@ theorem parseStringBody_escapeChars (cs rest : List Char)
             · subst h5; simp [escapeChar, parseStringBody, ih']
             · have hsafe : SafeChar c := h c (by simp)
               have hge : ' ' ≤ c := by
-                rcases hsafe with ⟨hlo, _⟩ | h' | h' | h'
+                rcases hsafe with hlo | h' | h' | h'
                 · exact hlo
                 · exact absurd h' h3
                 · exact absurd h' h4

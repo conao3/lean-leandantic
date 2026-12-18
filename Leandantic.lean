@@ -5,6 +5,9 @@ import Leandantic.JsonSchema
 import Leandantic.Codec
 import Leandantic.Object
 import Leandantic.Model
+import Leandantic.Conditional
+import Leandantic.Formats
+import Leandantic.StringMap
 import Leandantic.VerifiedJson
 import Leandantic.DSL
 

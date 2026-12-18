@@ -1,6 +1,7 @@
 import Lean.Elab.Command
 import Lean.Elab.SyntheticMVars
-import Leandantic.Conditional
+import Leandantic.StringMap
+import Leandantic.Formats
 
 /-!
 # `leandantic_model`: declare a model once
@@ -17,8 +18,8 @@ Optional features on the same declaration:
   output key, error location, and JSON Schema property name; duplicate keys are
   rejected at compile time).
 - **Model options**: `(strict := true)`, `(extra := .forbid)`, or both.
-- **Cross-field checks**: `check "code" (fun m => ...) "message"` clauses after
-  fields. Models without `check` get an unconditional `LawfulModel` instance;
+- **Cross-field checks**: `where "code" : (fun m => ...) => "message"` clauses after
+  fields. Models whose fields have unconditional laws and which have no `where` checks get a `LawfulModel` instance;
   models with `check` get unconditional soundness (`validate_checks_pass`) and
   conditional round-trip (`validate_dumpJsonValue_of_valid`), reflecting the
   proof boundary when a check is not carried in the structure's type.
@@ -38,6 +39,39 @@ syntax (name := codecTypeStx) "codec_type% " term:max : term
     return ty.appArg!
   else
     throwError "codec_type%: expected a term of type `Leandantic.Codec _`, got{indentExpr ty}"
+
+/-- Type shorthand is opt-in through instances; explicit codec expressions still
+work and always take precedence over the shorthand. -/
+class DefaultCodec (α : Type) where
+  codec : Codec α
+
+instance : DefaultCodec String := ⟨Codec.string⟩
+instance : DefaultCodec Nat := ⟨Codec.nat⟩
+instance : DefaultCodec Int := ⟨Codec.int⟩
+instance : DefaultCodec Bool := ⟨Codec.bool⟩
+instance : DefaultCodec Lean.JsonNumber := ⟨Codec.decimal⟩
+instance [DefaultCodec α] : DefaultCodec (List α) := ⟨Codec.list DefaultCodec.codec⟩
+instance [DefaultCodec α] : DefaultCodec (Option α) := ⟨Codec.option DefaultCodec.codec⟩
+instance [DefaultCodec α] : DefaultCodec (StringMap α) := ⟨Codec.stringMap DefaultCodec.codec⟩
+instance (priority := low) [Model α] : DefaultCodec α := ⟨Codec.model α⟩
+
+syntax (name := asCodecStx) "as_codec% " term:max : term
+@[term_elab asCodecStx] def elabAsCodec : TermElab := fun stx _ => do
+  let e ← elabTerm stx[1] none
+  synthesizeSyntheticMVarsNoPostponing
+  let ty ← whnf (← instantiateMVars (← inferType e))
+  if ty.isAppOfArity ``Codec 1 then return e
+  if ty.isSort then
+    let h ← synthInstance (← mkAppM ``DefaultCodec #[e])
+    -- Materialize each chosen codec, rather than asking instance search to
+    -- unfold projections through nested DefaultCodec dictionaries later.
+    let projected := mkApp2 (mkConst ``DefaultCodec.codec) e h
+    return ← Meta.transform projected (pre := fun term => do
+      if term.isAppOfArity ``DefaultCodec.codec 2 then
+        let dict ← whnf term.appArg!
+        if dict.isAppOfArity ``DefaultCodec.mk 2 then return .visit dict.appArg!
+      return .continue)
+  throwErrorAt stx[1] "expected a Codec or a type with a DefaultCodec instance"
 
 /-- Elaborate an ordinary default first. For a refinement, recursively build the
 subtype and ask the kernel to check its decidable predicate on the literal. -/
@@ -92,6 +126,7 @@ macro_rules
     let mk (s : Name) : Ident := mkIdent (tn ++ s)
     let mut isStrict := false
     let mut forbidExtra := false
+    let mut deriveInstances := false
     if let some optArr := opts then
       for opt in optArr.getElems do
         match opt with
@@ -102,12 +137,17 @@ macro_rules
             | `(true) => isStrict := true
             | `(false) => isStrict := false
             | _ => Macro.throwErrorAt v "leandantic_model: `strict` must be `true` or `false`"
+          | `derive =>
+            match v with
+            | `(true) => deriveInstances := true
+            | `(false) => deriveInstances := false
+            | _ => Macro.throwErrorAt v "leandantic_model: `derive` must be `true` or `false`"
           | `extra =>
             match v with
             | `(.forbid) => forbidExtra := true
             | `(.ignore) => forbidExtra := false
             | _ => Macro.throwErrorAt v "leandantic_model: `extra` must be `.ignore` or `.forbid`"
-          | other => Macro.throwErrorAt k s!"leandantic_model: unknown option `{other}` (expected `strict` or `extra`)"
+          | other => Macro.throwErrorAt k s!"leandantic_model: unknown option `{other}` (expected `strict`, `extra`, or `derive`)"
         | _ => Macro.throwUnsupported
     let mut names : Array Ident := #[]
     let mut tys : Array Term := #[]
@@ -132,6 +172,7 @@ macro_rules
             s!"leandantic_model: duplicate JSON key \"{key}\" (collision between fields `{prevField}` and `{fieldName}`)"
         seenKeys := seenKeys.push (key, fieldName)
         let getter ← `(fun (s : $t) => $(mk n.getId) s)
+        let c ← `(as_codec% ($c))
         let codecTerm ← if isStrict then `(Leandantic.Codec.strict ($c)) else `($c)
         let d? ← d?.mapM fun d => `(field_default% ($d))
         let fld ← match d? with
@@ -207,19 +248,23 @@ macro_rules
             ∃ e, $(mk `validate) (.obj (kvs.insert k v)) = .error e ∧
                  Leandantic.ErrorCode.extraForbidden ∈ e.codes :=
           Leandantic.Model.validate_rejects_unknown kvs hwf k v hk)
-    else if checkTerms.isEmpty then
-      `(theorem $(mk `validate_ignores_unknown) [Leandantic.LawfulModel $t]
+    else
+      `(theorem $(mk `validate_ignores_unknown)
             (kvs : Std.TreeMap.Raw String Lean.Json compare)
             (hwf : kvs.WF) (k : String) (v : Lean.Json) (hk : k ∉ $keyList) :
             $(mk `validate) (.obj (kvs.insert k v)) = $(mk `validate) (.obj kvs) :=
-          Leandantic.Model.validate_insert_unknown kvs hwf k v hk)
-    else `(section end)
+          Leandantic.Model.validate_insert_unknown_of_local (by
+            show ($schema).Local
+            unfold $schema:ident $base:ident
+            leandantic_local) kvs hwf k v hk)
     let sound ← if checkTerms.isEmpty then `(section end) else
       `(theorem $(mk `validate_checks_ok) {j : Lean.Json} {a : $t}
           (h : $(mk `validate) j = .ok a) : ($checks).check #[] a = #[] :=
           Leandantic.Model.validate_withCheck_ok rfl h)
+    let deriveCmd ← if deriveInstances then `(deriving instance Repr, BEq for $t) else `(section end)
     `($[$doc?:docComment]? structure $t:ident where
         $[$names:ident : $tys $[:= $defs]?]*
+      $deriveCmd:command
       def $base : Leandantic.ObjCodec $t $t := $baseBody
       def $checks : Leandantic.ModelCheck $t := Leandantic.ModelCheck.all $chkList
       def $schema : Leandantic.ObjCodec $t $t := $schemaBody

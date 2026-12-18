@@ -1,0 +1,120 @@
+import Leandantic.Conditional
+
+namespace Leandantic
+open Lean
+
+/-- A JSON string-keyed map has canonical ascending keys (no duplicates).
+Representing it by sorted entries makes round trips structural, not just extensional. -/
+abbrev StringMap (α : Type) := {xs : List (String × α) // xs.Pairwise (fun a b => a.1 < b.1)}
+
+namespace Codec
+private theorem toList_of_sorted (xs : List (String × α)) (h : xs.Pairwise (fun a b => a.1 < b.1)) :
+    (Std.TreeMap.Raw.ofList xs compare).toList = xs := by
+  let t := Std.TreeMap.Raw.ofList xs compare
+  have wf : t.WF := Std.TreeMap.Raw.WF.ofList
+  have ord : t.toList.Pairwise (fun a b => a.1 < b.1) :=
+    (Std.TreeMap.Raw.ordered_keys_toList wf).imp (fun v => compareOfLessAndEq_eq_lt.mp v)
+  have distinct : xs.Pairwise (fun a b => compare a.1 b.1 ≠ .eq) := h.imp fun lt eq =>
+    (String.ne_of_lt lt) (Std.LawfulEqCmp.compare_eq_iff_eq.mp eq)
+  have get (k : String) (v : α) (hm : (k,v) ∈ xs) : t[k]? = some v :=
+    Std.TreeMap.Raw.getElem?_ofList_of_mem Std.ReflCmp.compare_self distinct hm
+  apply List.Perm.eq_of_pairwise (le := fun a b : String × α => a.1 < b.1)
+    (fun _ _ _ _ ab ba => False.elim ((String.lt_asymm ab) ba)) ord h
+  apply (List.perm_ext_iff_of_nodup (ord.imp (fun lt eq => (String.ne_of_lt lt) (congrArg Prod.fst eq)))
+    (h.imp (fun lt eq => (String.ne_of_lt lt) (congrArg Prod.fst eq)))).mpr
+  rintro ⟨k,v⟩
+  rw [Std.TreeMap.Raw.mem_toList_iff_getElem?_eq_some wf]
+  constructor
+  · intro hv
+    by_cases hk : k ∈ xs.map Prod.fst
+    · obtain ⟨⟨k',v'⟩,hm,hk'⟩ := List.mem_map.mp hk
+      cases hk'
+      have he := (Option.some.inj ((get k' v' hm).symm.trans hv))
+      simpa [← he] using hm
+    · have hn : t[k]? = none := Std.TreeMap.Raw.getElem?_ofList_of_contains_eq_false (by simpa using hk)
+      simp [hn] at hv
+  · exact get k v
+
+private def decodeEntries (c : Codec α) (p : Path) : List (String × Json) → Validated (List (String × α))
+  | [] => .ok []
+  | (k, j) :: xs => Validated.map2 (fun a rest => (k,a) :: rest)
+      (c.decode (p.push (.key k)) j) (decodeEntries c p xs)
+
+-- Check only neighbouring keys; transitivity supplies the erased Pairwise proof.
+private def orderedFrom (prev : String) : List (String × α) → Bool
+  | [] => true
+  | (k,_) :: rest => decide (prev < k) && orderedFrom k rest
+
+private def ordered : List (String × α) → Bool
+  | [] => true
+  | (k,_) :: rest => orderedFrom k rest
+
+private theorem ordered_iff (xs : List (String × α)) :
+    ordered xs = true ↔ xs.Pairwise (fun a b => a.1 < b.1) := by
+  induction xs with
+  | nil => simp [ordered]
+  | cons x xs ih =>
+    cases xs with
+    | nil => simp [ordered, orderedFrom]
+    | cons y ys =>
+      change (decide (x.1 < y.1) && orderedFrom y.1 ys) = true ↔ _
+      change orderedFrom y.1 ys = true ↔ _ at ih
+      rw [Bool.and_eq_true, decide_eq_true_eq, ih]
+      constructor
+      · rintro ⟨hxy, tail⟩
+        apply List.pairwise_cons.mpr
+        refine ⟨?_, tail⟩
+        intro z hz
+        rcases List.mem_cons.mp hz with rfl | hz
+        · exact hxy
+        · exact String.lt_trans hxy (List.rel_of_pairwise_cons tail hz)
+      · intro hfull
+        obtain ⟨h, tail⟩ := List.pairwise_cons.mp hfull
+        exact ⟨h _ (by simp), tail⟩
+
+private def decodeMap (c : Codec α) (p : Path) (j : Json) : Validated (StringMap α) :=
+  match j with
+  | .obj t => match decodeEntries c p t.toList with
+    | .err es => .err es
+    | .ok xs => if h : ordered xs = true then .ok ⟨xs,(ordered_iff xs).mp h⟩
+      else .fail p (.custom "map_order") "Malformed JSON object key order"
+  | _ => .fail p (.custom "map_type") "Expected a JSON object" j
+
+/-- Decode every object value with its wire key appended to the error path. -/
+def stringMap (c : Codec α) : Codec (StringMap α) where
+  decode := decodeMap c
+  decodeStrict := decodeMap c.strict
+  encode xs := Json.mkObj (xs.val.map fun x => (x.1,c.encode x.2))
+  jsonSchema := Json.mkObj [("type", "object"), ("additionalProperties", c.jsonSchema)]
+
+private theorem map_roundTrip (c : Codec α) (xs : StringMap α) (p : Path)
+    (hr : ∀ x ∈ xs.val, ∀ q, c.decode q (c.encode x.2) = .ok x.2) :
+    decodeMap c p ((stringMap c).encode xs) = .ok xs := by
+  obtain ⟨xs, h⟩ := xs
+  have aux (l : List (String × α)) :
+      (∀ x ∈ l, ∀ q, c.decode q (c.encode x.2) = .ok x.2) →
+      decodeEntries c p (l.map fun x => (x.1,c.encode x.2)) = .ok l := by
+    induction l with
+    | nil => intro _; rfl
+    | cons x rest ih =>
+      intro hl
+      obtain ⟨k,a⟩ := x
+      have hd := hl (k,a) (by simp) (p.push (.key k))
+      have ht := ih (fun x hx => hl x (List.mem_cons_of_mem _ hx))
+      simp [decodeEntries, hd, ht, Validated.map2, Validated.map, Validated.seq]
+  simp only [stringMap, decodeMap, Json.mkObj]
+  rw [toList_of_sorted (xs.map fun x => (x.1,c.encode x.2)) (List.pairwise_map.mpr h), aux xs hr]
+  simp [(ordered_iff xs).mpr h]
+
+instance {c : Codec α} [Lawful c] : Lawful (stringMap c) :=
+  ⟨fun xs p => map_roundTrip c xs p (fun x _ => Lawful.roundTrip x.2)⟩
+instance {c : Codec α} [LawfulStrict c] : LawfulStrict (stringMap c) :=
+  ⟨fun xs p => map_roundTrip c.strict xs p (fun x _ => LawfulStrict.roundTripStrict (c := c) x.2)⟩
+instance {c : Codec α} [On c] : On (stringMap c) where
+  Valid xs := ∀ kv ∈ xs.val, c.Valid kv.2
+  lax xs h p := map_roundTrip c xs p (fun kv hm => On.lax kv.2 (h kv hm))
+  strict xs h p := map_roundTrip c.strict xs p (fun kv hm => On.strict kv.2 (h kv hm))
+
+instance {c : Codec α} : NonNull (stringMap c) := ⟨fun _ h => Json.noConfusion h⟩
+end Codec
+end Leandantic

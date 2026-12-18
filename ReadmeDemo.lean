@@ -37,3 +37,15 @@ example (b : Booking) (h : b.checkIn < b.checkOut) :
   apply Booking.validate_dumpJsonValue_of_valid b
   intro p
   simp [Booking.checks, ModelCheck.all, ModelCheck.and, ModelCheck.ofPred, ModelCheck.empty, h]
+
+leandantic_model Window (derive := true) where
+  a : Nat
+  b : Nat
+  where "window_order" : (fun w => w.a < w.b) => "a must be less than b"
+
+leandantic_model Timetable (strict := true) where
+  windows : StringMap Window
+  tags : List (Option String) := []
+
+#eval Window.validateJson "{\"a\":1,\"b\":2}"
+#eval (Timetable.validateJson "{\"windows\":{\"朝\":{\"a\":8,\"b\":9}}}").map Timetable.dumpJson

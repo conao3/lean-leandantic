@@ -140,3 +140,52 @@ theorem Schedule.roundtrip (s : Schedule)
   cases he : s.backup with
   | none => trivial
   | some b => exact valid b (hb b he)
+
+/-- Type shorthand composes with explicit codecs and nested models. -/
+leandantic_model ProfileWire (derive := true) where
+  name : String
+  offset : Int := -1
+  emails : List (Option String) := []
+  attributes : StringMap Nat := ⟨[], by decide⟩
+  timestamp : Codec.dateTime
+  role : Codec.enumString "reader" ["writer"] := "reader"
+
+example : BEq ProfileWire := inferInstance
+example : Repr ProfileWire := inferInstance
+
+leandantic_model Batch where
+  bookings : List (Option Booking) := []
+  price : Lean.JsonNumber
+  id : Codec.uuid
+  owner : Codec.email
+  day : Codec.date
+  starts : Codec.time
+
+example : VerifiedJson.parse (VerifiedJson.print (.obj [("日本語", .str "😀\n\"\\")])) =
+    some (.obj [("日本語", .str "😀\n\"\\")]) := by
+  apply VerifiedJson.parse_print
+  exact ⟨(VerifiedJson.isSafeString_iff _).mp rfl, (VerifiedJson.isSafeString_iff _).mp rfl, trivial⟩
+
+/-- This invariant is checked on the wire, not baked into the structure. -/
+leandantic_model Window (derive := true) where
+  a : Nat
+  b : Nat
+  where "window_order" : (fun w => w.a < w.b) => "a must be less than b"
+
+leandantic_model Windows (strict := true) where
+  windows : StringMap Window
+
+/-- Arbitrarily named windows round-trip only when each one is valid. -/
+theorem Windows.roundtrip (w : Windows) (h : ∀ kv ∈ w.windows.val, kv.2.a < kv.2.b) :
+    Windows.validate w.dumpJsonValue = .ok w := by
+  apply Windows.validate_dumpJsonValue_of_valid
+  refine ⟨fun kv hm => ⟨trivial, trivial, ?_⟩, trivial⟩
+  intro p
+  simp [Window.checks, ModelCheck.all, ModelCheck.and, ModelCheck.ofPred, ModelCheck.empty, h kv hm]
+
+leandantic_model NullableLayers where
+  value : Option (Option Nat) := none
+
+example : ¬ NullableLayers.Valid ⟨some none⟩ := by
+  intro h
+  exact h.1.2 rfl

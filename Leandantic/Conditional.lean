@@ -39,17 +39,24 @@ instance {c : Codec α} [On c] : On (list c) where
     rw [List.toList_toArray]
     exact decodeList_on c.strict vs p 0 fun a ha => On.strict a (h a ha)
 
-private theorem decodeOption_on (c : Codec α) [NonNull c] (a : α) (p : Path)
+private theorem decodeOption_on (c : Codec α) (a : α) (p : Path) (hn : c.encode a ≠ .null)
     (h : c.decode p (c.encode a) = .ok a) : (option c).decode p ((option c).encode (some a)) = .ok (some a) := by
-  have hn := NonNull.encode_ne_null (c := c) a
   change (match c.encode a with | .null => Validated.ok none | j => (c.decode p j).map some) = .ok (some a)
   generalize c.encode a = j at *
   cases j <;> simp_all [Validated.map]
 
 instance {c : Codec α} [On c] [NonNull c] : On (option c) where
   Valid | none => True | some a => c.Valid a
-  lax | none, _, _ => rfl | some a, h, p => decodeOption_on c a p (On.lax a h p)
-  strict | none, _, _ => rfl | some a, h, p => decodeOption_on c.strict a p (On.strict a h p)
+  lax | none, _, _ => rfl | some a, h, p => decodeOption_on c a p (NonNull.encode_ne_null (c := c) a) (On.lax a h p)
+  strict | none, _, _ => rfl | some a, h, p => decodeOption_on c.strict a p (NonNull.encode_ne_null (c := c) a) (On.strict a h p)
+
+
+/-- Nullable inner codecs lose the distinction between outer none and some null.
+Require the precise non-null condition on present values instead of claiming a law. -/
+instance (priority := 800) {c : Codec α} [On c] : On (option c) where
+  Valid | none => True | some a => c.Valid a ∧ c.encode a ≠ .null
+  lax | none, _, _ => rfl | some a, h, p => decodeOption_on c a p h.2 (On.lax a h.1 p)
+  strict | none, _, _ => rfl | some a, h, p => decodeOption_on c.strict a p h.2 (On.strict a h.1 p)
 
 end Codec
 

@@ -129,6 +129,10 @@ def render (e : ValidationError) (withInput : Bool := false) : String :=
 
 instance : ToString ValidationError := ⟨(·.render)⟩
 
+/-- Enable interactive evaluation without revealing the offending input. -/
+instance : Repr ValidationError where
+  reprPrec e _ := Std.Format.text e.render
+
 end ValidationError
 
 end Leandantic

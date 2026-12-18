@@ -51,12 +51,54 @@ example (b : Booking) (h : b.checkIn < b.checkOut) :
 (when there are no unrefined runtime cross-field checks) *proved* `LawfulModel` instances,
 `T.validate` / `T.validateJson` / `T.validateJsonWith` / `T.dumpJsonValue` / `T.dumpJson` /
 `T.jsonSchema` / `T.jsonSchemaString`, and the model's theorems. Each field line is
-`name [as "wire_key"] : codec [:= default]`; the field type is read off the codec, and
+`name [as "wire_key"] : codec [:= default]`; the field type is read off the codec or given by shorthand, and
 type-checked literals can also initialize a refined field (for example, `count : Codec.nat.atLeast 1 := 1`). Bounds compose in either order: `(Codec.nat.atLeast 1).atMost 65535` and `(Codec.string.maxLength 30).minLength 1` preserve both bounds, in the schema and as nested subtype proofs. Other constraints are `Subtype`s (`u.age.property : 18 ≤ u.age.val`). It works inside namespaces.
 This block is compiled as `ReadmeDemo.lean` (`lake env lean ReadmeDemo.lean`); more in
 `Examples/DSL.lean` and `Examples/Advanced.lean`.
 
 ## Aliases, strict mode, extra fields, and cross-field validation
+
+### Types, wire formats and dictionaries
+
+```lean
+leandantic_model Window (derive := true) where
+  a : Nat
+  b : Nat
+  where "window_order" : (fun w => w.a < w.b) => "a must be less than b"
+
+leandantic_model Timetable (strict := true) where
+  windows : StringMap Window
+  tags : List (Option String) := []
+
+#eval Window.validateJson "{\"a\":1,\"b\":2}"
+#eval (Timetable.validateJson "{\"windows\":{\"朝\":{\"a\":8,\"b\":9}}}").map Timetable.dumpJson
+```
+
+The shorthand takes Lean types with a `DefaultCodec` instance: `String`, `Bool`,
+`Nat`, `Int`, `Lean.JsonNumber`, existing models, and recursive `List`, `Option`
+and `StringMap` compositions. Explicit codecs still work for aliases, bounds and
+custom formats. Opt into `(derive := true)` for `Repr` and `BEq` when the fields
+support them. `Option (Option α)` cannot distinguish `none` from `some none` on
+the wire: both encode as JSON null. Its conditional law excludes `some none`.
+
+| Codec | Wire semantics | JSON Schema |
+|---|---|---|
+| `Codec.int` | Signed, arbitrary-size integer number with stored exponent zero; lax mode also accepts integer strings. | `integer` |
+| `Codec.decimal` | Exact base-ten `Lean.JsonNumber`, preserving mantissa and exponent on JSON values. No binary floating point or string coercion. | `number` |
+| `Codec.date` | Gregorian YYYY-MM-DD, years 0001–9999, with leap-year checks. | `string`, format `date` |
+| `Codec.time` | Local HH:MM:SS; no leap seconds, offset or fractional seconds. | `string` with clock pattern |
+| `Codec.dateTime` | UTC YYYY-MM-DDTHH:MM:SSZ, using the same calendar and clock checks. | format `date-time` and UTC pattern |
+| `Codec.uuid` | Five hex groups (8-4-4-4-12), either case, original spelling retained; no version/variant restriction. | format `uuid` |
+| `Codec.email` | ASCII local atoms (letters, digits, plus, underscore, hyphen) separated by dots, and at least two nonempty DNS labels. No network lookup. | format `email` |
+| `Codec.enumString "red" ["blue"]` | Case-sensitive strings in a nonempty, deduplicated set. | `string` and `enum` |
+| `Codec.stringMap c` | Object with arbitrary string keys, each value checked by `c`; accumulates errors at the actual keys and propagates strict mode. | `object`, `additionalProperties` is the value schema |
+
+JSON Schema format annotations do not replace the Lean predicates. Formatted strings
+are subtypes carrying proofs. Dictionaries expose ascending, duplicate-free entries
+through `.val`; key order is validated with a linear number of adjacent comparisons.
+If values are checked models, the dictionary round-trips when every value satisfies
+its checks. `Windows.roundtrip` in `Examples/Advanced.lean` proves this for every
+key, under the actual hypothesis `kv.2.a < kv.2.b`.
 
 ### Field aliases (`as "wire_key"`)
 
@@ -94,7 +136,7 @@ is not part of the generated structure's type, Leandantic keeps the proof bounda
   (e.g., `Booking.validate_range : Booking.validate j = .ok b → b.checkIn < b.checkOut`).
 - **Conditional round-trip**: `T.validate_dumpJsonValue_of_valid` proves that any value `a : T`
   satisfying `T.checks.Passes a` round-trips on `Lean.Json`.
-- Checked models nest inside lists and options, including in strict outer models. The generated `T.Valid` predicate composes the field and cross-field validity conditions; `Schedule.roundtrip` in `Examples/Advanced.lean` proves the result from the actual ordering of every nested booking.
+- Checked models nest inside lists, options and string-key maps, including in strict outer models. The generated `T.Valid` predicate composes the field and cross-field validity conditions; `Schedule.roundtrip` in `Examples/Advanced.lean` proves the result from the actual ordering of every nested booking.
 - No false unconditional `LawfulModel` instance is generated when runtime cross-field checks exist.
 
 ## JSON Schema generation
@@ -197,7 +239,7 @@ and `Quot.sound` — see `Verify.lean`):
      `propext`, `Classical.choice`, and `Quot.sound`), `Leandantic.VerifiedJson` provides a
      total printer (`VerifiedJson.print`) and total parser (`VerifiedJson.parse` /
      `VerifiedJson.validateVerified`) over the `VJson` subset (`null`, `Bool`, `Nat`, strings over
-     printable ASCII `0x20..0x7E` plus `\n`, `\r`, `\t` with JSON escaping, arrays, and objects):
+     Unicode scalar values from U+0020 (including Japanese and emoji) plus `\n`, `\r`, `\t` with JSON escaping, arrays, and objects):
      - `VerifiedJson.parse_print : v.Supported → parse (print v) = some v`
      - `VerifiedJson.validateVerified_of_dumpJsonValue : v.Supported → v.toJson = dumpJsonValue a → validateVerified (print v) = .ok a`
      - Instantiated end-to-end on `Person` in `Examples/Advanced.lean` (`Person.validateVerified_roundtrip`).
@@ -228,7 +270,7 @@ Lean 4 `v4.35.0`, no dependencies beyond Lean core (`Lean.Json`).
 
 ```sh
 lake build                      # library, examples, demo
-lake test                       # executable test suite (106 checks)
+lake test                       # executable test suite (132 checks, including the original 106)
 lake exe leandantic-demo        # runnable demo
 lake env lean Verify.lean       # axiom audit and compile-time alias collision check
 lake env lean ReadmeDemo.lean   # verify README example block
@@ -241,8 +283,8 @@ lake env lean ReadmeDemo.lean   # verify README example block
   parser and limit hypotheses rather than adding an axiom.
 - `Leandantic.VerifiedJson` proves an unconditional string round-trip with no new axioms
   (only Lean's standard axioms `propext`, `Classical.choice`, and `Quot.sound`), restricted
-  to `VJson` values with `SafeString` keys/strings (printable ASCII plus `\n`, `\r`, `\t`),
-  non-negative integers, booleans, `null`, arrays, and objects (non-ASCII Unicode, negative/floating
+  to `VJson` values with `SafeString` keys/strings (Unicode scalar values from U+0020 plus `\n`, `\r`, `\t`),
+  non-negative integers, booleans, `null`, arrays, and objects (alternative Unicode escape spellings such as `\uXXXX`, negative/floating
   numbers, and arbitrary whitespace are handled by `Lean.Json.parse` at runtime).
 - `Lawful` codecs require the dumped form to be accepted again; lossy custom codecs work at runtime
   but fall outside the round-trip theorems.
