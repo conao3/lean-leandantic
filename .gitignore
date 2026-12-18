@@ -1,3 +1,5 @@
 /.lake/
+/audit/.lake/
+/result
 /logs/
 /.claude-dev/

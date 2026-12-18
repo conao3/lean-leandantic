@@ -1,0 +1,15 @@
+name = "leandantic_audit"
+defaultTargets = ["Audit"]
+license = "Apache-2.0"
+
+[[require]]
+name = "leandantic"
+path = ".."
+
+[[require]]
+name = "assay"
+git = "https://github.com/conao3/lean-leanassay"
+rev = "c389ff7ba9d3734f2771d0a64c3ec238ed9cb799"
+
+[[lean_lib]]
+name = "Audit"

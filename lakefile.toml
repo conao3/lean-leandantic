@@ -1,7 +1,13 @@
 name = "leandantic"
 version = "0.1.0"
+description = "Pydantic-style validation, structured errors and JSON Schema in Lean 4"
+keywords = ["validation", "pydantic", "json", "schema", "verification"]
+license = "Apache-2.0"
+licenseFiles = ["LICENSE"]
+readmeFile = "README.md"
+homepage = "https://github.com/conao3/lean-leandantic"
 defaultTargets = ["Leandantic", "Examples", "leandantic-demo"]
-testDriver = "tests"
+testDriver = "leandantic_test"
 
 [[lean_lib]]
 name = "Leandantic"
@@ -18,5 +24,5 @@ name = "Tests"
 globs = ["Tests.+"]
 
 [[lean_exe]]
-name = "tests"
+name = "leandantic_test"
 root = "Tests"

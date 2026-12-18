@@ -14,6 +14,13 @@ private def exact (a b : Lean.JsonNumber) : Bool :=
 
 def run (ref : IO.Ref Stats) : IO Unit := do
   IO.println "== type shorthand, wire formats, maps, and Unicode =="
+  check ref "natural numbers agree across decimal scales" <|
+    ([0, 1, 4, 32, 400] : List Nat).all fun scale =>
+      let m := 137 * 10 ^ scale
+      match Codec.nat.decode #[] (.num ⟨m, scale⟩) with
+      | .ok n => n == 137 && (scale == 0 ||
+        (Codec.nat.decode #[] (.num ⟨m + 1, scale⟩)).errors.size == 1)
+      | .err _ => false
   check ref "signed integer decodes large negatives without machine overflow"
     (let n : Int := -123456789012345678901234567890
      match Codec.int.decode #[] (.str (toString n)), Codec.int.decodeStrict #[] (Codec.int.encode n) with

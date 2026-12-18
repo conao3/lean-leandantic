@@ -10,6 +10,9 @@ theorem verify_nat_atLeast_lawful : Codec.Lawful (Codec.nat.atLeast 18) := infer
 theorem verify_list_model_lawful : Codec.Lawful (Codec.list (Codec.model User)) := inferInstance
 theorem verify_option_string_lawful : Codec.Lawful (Codec.option Codec.string) := inferInstance
 
+#print axioms Leandantic.Codec.nat_decode_decimal_iff
+#print axioms Leandantic.Codec.decimalNat?_iff
+#print axioms Leandantic.Codec.decimalNat?_trailingZeros
 #print axioms Leandantic.Validated.errors_seq
 #print axioms Leandantic.Codec.decodeList_map
 #print axioms Leandantic.Model.objLookup_mkObj

@@ -76,6 +76,50 @@ def maxCoercionDigits : Nat := 4096
 def canCoerceInteger (s : String) (signed : Bool := false) : Bool :=
   s.utf8ByteSize ≤ maxCoercionDigits + if signed && s.startsWith "-" then 1 else 0
 
+/-- Convert a nonnegative decimal mantissa and scale exactly. Reject a nonzero
+fraction early when the scale is much larger than the mantissa's bit length. -/
+def decimalNat? (m scale : Nat) : Option Nat :=
+  if m = 0 then some 0
+  else if m.log2 < scale then none
+  else if m % 10 ^ scale = 0 then some (m / 10 ^ scale)
+  else none
+
+/-- Even the fast rejection path keeps every exact natural number. -/
+theorem decimalNat?_iff (m scale n : Nat) :
+    decimalNat? m scale = some n ↔ m = n * 10 ^ scale := by
+  have pos : 0 < 10 ^ scale := Nat.pow_pos (by decide)
+  unfold decimalNat?
+  split
+  · subst m
+    simp [eq_comm (a := 0), Nat.mul_eq_zero]
+  next hm =>
+    split
+    next small =>
+      have lt := Nat.lt_of_lt_of_le ((Nat.log2_lt hm).mp small)
+        (Nat.pow_le_pow_left (by decide : 2 ≤ 10) scale)
+      simp only [reduceCtorEq, false_iff]
+      intro eq
+      have h := Nat.mul_mod_left n (10 ^ scale)
+      rw [← eq, Nat.mod_eq_of_lt lt] at h
+      exact hm h
+    · split
+      next h =>
+        simp only [Option.some.injEq]
+        constructor
+        · rintro rfl
+          exact (Nat.div_mul_cancel (Nat.dvd_of_mod_eq_zero h)).symm
+        · intro eq
+          rw [eq, Nat.mul_div_cancel _ pos]
+      next h =>
+        simp only [reduceCtorEq, false_iff]
+        rintro rfl
+        exact h (Nat.mul_mod_left _ _)
+
+/-- Adding any number of trailing zeros leaves the decoded value unchanged. -/
+theorem decimalNat?_trailingZeros (n scale : Nat) :
+    decimalNat? (n * 10 ^ scale) scale = some n :=
+  (decimalNat?_iff _ _ _).mpr rfl
+
 /-- Natural number, *lax* like Pydantic: accepts `24`, `24.0` and `"24"`.
 In strict mode (`Codec.nat.strict` / `Codec.strictNat`), only non-negative
 integer JSON numbers with zero decimal exponent are accepted. -/
@@ -83,15 +127,9 @@ def nat : Codec Nat where
   decode p j := match j with
     | .num ⟨.ofNat m, 0⟩ => .ok m
     | .num ⟨.ofNat m, e + 1⟩ =>
-      -- `m * 10^-(e+1)`. Never build a `10 ^ (e+1)` larger than needed: a zero mantissa is
-      -- `0`, and if `m.log2 < e + 1` then `m < 2^(e+1) ≤ 10^(e+1)`, so `m ≠ 0` is not a
-      -- multiple of `10^(e+1)`: the value is fractional. Otherwise `10^(e+1)` is at most
-      -- about 3.4 times the bit size of `m`, i.e. proportional to the input.
-      if m = 0 then .ok 0
-      else if m.log2 < e + 1 then
-        .fail p .natType "Input should be a valid natural number, got a fractional number" j
-      else if m % 10 ^ (e + 1) = 0 then .ok (m / 10 ^ (e + 1))
-      else .fail p .natType "Input should be a valid natural number, got a fractional number" j
+      match decimalNat? m (e + 1) with
+      | some n => .ok n
+      | none => .fail p .natType "Input should be a valid natural number, got a fractional number" j
     | .num _ => .fail p .natType "Input should be a valid natural number, got a negative number" j
     | .str s =>
       if !canCoerceInteger s then
@@ -109,6 +147,16 @@ def nat : Codec Nat where
     | j => .fail p .natType "Input should be a valid natural number" j
   encode n := .num ⟨.ofNat n, 0⟩
   jsonSchema := JsonSchema.nat
+
+/-- A nonnegative JSON number decodes to precisely its mathematical value
+when that value is a natural number, regardless of its stored scale. -/
+theorem nat_decode_decimal_iff (p : Path) (m scale n : Nat) :
+    nat.decode p (.num ⟨.ofNat m, scale⟩) = .ok n ↔ m = n * 10 ^ scale := by
+  cases scale with
+  | zero => simp [nat]
+  | succ e =>
+    rw [← decimalNat?_iff]
+    cases h : decimalNat? m (e + 1) <;> simp [nat, h, Validated.fail]
 
 /-- Strict natural number: rejects strings (`"24"`) and float notation (`24.0`). -/
 abbrev strictNat : Codec Nat := nat.strict

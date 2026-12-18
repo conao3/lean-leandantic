@@ -1,8 +1,22 @@
 # Leandantic
 
+[![CI](https://github.com/conao3/lean-leandantic/actions/workflows/ci.yml/badge.svg)](https://github.com/conao3/lean-leandantic/actions/workflows/ci.yml) · [Apache-2.0](LICENSE) · [Examples](Examples)
+
 Pydantic-style validation for Lean 4. Declare a model once to get a Lean
 structure, JSON validation, structured errors, an encoder and JSON Schema.
 Use the constraints as proofs in the rest of your program.
+
+## Install
+
+Use Lean 4.35.0. Add this dependency to `lakefile.toml`, run `lake update`,
+then import `Leandantic`. The library depends only on Lean.
+
+```toml
+[[require]]
+name = "leandantic"
+git = "https://github.com/conao3/lean-leandantic"
+rev = "v0.1.0"
+```
 
 ## Quickstart
 
@@ -250,7 +264,10 @@ the library and examples, runs the tests, checks each imported Leandantic
 declaration for transitive dependencies on axioms outside `propext`,
 `Classical.choice` and `Quot.sound`, and checks selected generated proofs.
 It also runs the README examples and builds a separate Lake consumer.
-The GitHub Actions workflow uses the same command.
+The pinned Nix environment also checks formatting and runs leankeel.
+CI runs `nix develop -c make check` and `nix build`. Run `nix run` for the demo.
+Use `nix develop -c make audit` separately to test whether the theorems catch
+changes to decimal conversion.
 
 ```sh
 lake build

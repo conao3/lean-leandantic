@@ -26,7 +26,7 @@ produced by Leandantic models:
 - arrays of `VJson`
 - objects (`List (String × VJson)`) with `SafeString` keys
 
-Main proved results (zero `sorry`, no new axioms, zero `native_decide`):
+Main proved results:
 - `parseStringChars_printStringChars`: exact string escaping/unescaping round-trip.
 - `parseNatChars_printNatChars`: exact base-10 natural number printing/parsing round-trip.
 - `parse_print`: for every `v : VJson` with `v.Supported`, `parse (print v) = some v`.
