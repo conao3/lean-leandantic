@@ -166,3 +166,5 @@ end InferredAdapter
 #print axioms Booking.validateJsonChecked
 
 example (b : Booking.Checked) : b.val.checkIn < b.val.checkOut := b.property
+
+#print axioms VerifiedJson.parseJson_print_ofNumber

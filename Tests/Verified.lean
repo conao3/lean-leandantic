@@ -4,6 +4,15 @@ open Leandantic
 
 namespace Tests.Verified
 
+private def exactNumber (n : Lean.JsonNumber) : Option Lean.Json → Bool
+  | some (.num parsed) => parsed.mantissa == n.mantissa && parsed.exponent == n.exponent
+  | _ => false
+
+private def roundTripNumber (n : Lean.JsonNumber) (wire : String) : Bool :=
+  let v := VerifiedJson.VJson.ofNumber n
+  v.isSupported && VerifiedJson.print v == wire &&
+    exactNumber n (VerifiedJson.parseJson wire) && exactNumber n (Lean.Json.parse wire).toOption
+
 def run (ref : IO.Ref Stats) : IO Unit := do
   IO.println "== verified JSON string round-trip subset =="
   let samplePerson : Person :=
@@ -29,6 +38,29 @@ def run (ref : IO.Ref Stats) : IO Unit := do
      match VerifiedJson.validateVerified (α := Person) "{\"name\":\"Ada\",\"age\":01}" with
      | .error e => e.errors.toList.map (·.code.toString) == ["json_invalid"]
      | .ok _ => false)
+  check ref "verified json: exact signed integer boundaries and large mantissas"
+    (roundTripNumber ⟨-1, 0⟩ "-1" && roundTripNumber ⟨0, 0⟩ "0" &&
+      roundTripNumber ⟨-123456789012345678901234567890, 0⟩ "-123456789012345678901234567890")
+  check ref "verified json: exact signed decimals and zero with a scale"
+    (roundTripNumber ⟨-123400, 4⟩ "-123400e-4" && roundTripNumber ⟨10, 1⟩ "10e-1" &&
+      roundTripNumber ⟨0, 3⟩ "0e-3" && roundTripNumber ⟨0, 13⟩ "0e-13")
+  check ref "verified json: huge scales stay compact"
+    (roundTripNumber ⟨1, 100000000000000000000⟩ "1e-100000000000000000000")
+  check ref "verified json: fixed-point input preserves fractional zeros and negative signs"
+    (exactNumber ⟨-100, 4⟩ (VerifiedJson.parseJson "-0.0100") &&
+      exactNumber ⟨123400, 4⟩ (VerifiedJson.parseJson "12.3400") &&
+      exactNumber ⟨-123400, 4⟩ (VerifiedJson.parseJson "-12.3400") &&
+      exactNumber ⟨0, 2⟩ (VerifiedJson.parseJson "0.00"))
+  check ref "verified json: numeric tokens stop at container boundaries"
+    (match VerifiedJson.parse "[1,-2,-0.50,{\"x\":-300e-2}]" with
+      | some (.arr [.nat 1, .neg 1, .decimal (-50) 1, .obj [("x", .decimal (-300) 1)]]) => true
+      | _ => false)
+  check ref "verified json: rejects malformed numeric tokens"
+    (["-", "--1", "+1", "-01", "-01.2", "00.1", ".1", "-.1", "1.", "1..2",
+      "1e", "1e-", "-2e--1", "[1e-]", "{\"n\":-1.}"].all fun s => (VerifiedJson.parse s).isNone)
+  check ref "verified json: excludes negative zero and noncanonical exponent forms"
+    (["-0", "-0.00", "-0e-2", "1e-0", "1e-01", "1e2", "1e+2", "1E-2", "1.1e-2"].all
+      fun s => (VerifiedJson.parse s).isNone)
   check ref "verified json: rejects raw control characters in string values"
     ((VerifiedJson.parse "\"a\tb\"").isNone &&
      (VerifiedJson.parse "\"a\nb\"").isNone &&

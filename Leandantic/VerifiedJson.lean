@@ -15,8 +15,12 @@ parser (`parse`) with **no new axioms** (only Lean's standard axioms `propext`,
 produced by Leandantic models:
 - `null`
 - `Bool` (`true`, `false`)
-- non-negative integers (`Nat`, corresponding to `Json.num ⟨Int.ofNat n, 0⟩`,
-  rejecting RFC 8259 leading zeros such as `01`)
+- all exact `JsonNumber` values, using signed integers for scale zero and
+  `mantissa` followed by `e-` and the positive scale otherwise. The representation
+  preserves trailing zeros and requires no expansion of powers of ten.
+  Input also accepts ordinary fixed-point decimals like `-0.0100`.
+  Leading zeros in whole parts and exponents, negative zero, zero exponents,
+  positive exponents and mixed fraction/exponent notation are outside this subset.
 - strings over `SafeChar` (Unicode scalar values from U+0020 plus `\n`, `\r`, `\t`, with standard
   JSON escaping for `\"`, `\\`, `\n`, `\r`, `\t`; the parser rejects raw unescaped
   control characters `< 0x20` in both string values and object keys)
@@ -43,6 +47,10 @@ inductive VJson where
   | null
   | bool (b : Bool)
   | nat (n : Nat)
+  /-- Negative integer `-(n + 1)`. -/
+  | neg (n : Nat)
+  /-- Exact `mantissa × 10^-(scale + 1)`, preserving the positive decimal scale. -/
+  | decimal (mantissa : Int) (scale : Nat)
   | str (s : String)
   | arr (xs : List VJson)
   | obj (kvs : List (String × VJson))
@@ -53,6 +61,8 @@ def VJson.toJson : VJson → Json
   | .null => .null
   | .bool b => .bool b
   | .nat n => .num ⟨Int.ofNat n, 0⟩
+  | .neg n => .num ⟨Int.negSucc n, 0⟩
+  | .decimal m k => .num ⟨m, k + 1⟩
   | .str s => .str s
   | .arr xs => .arr (toJsonList xs).toArray
   | .obj kvs => Json.mkObj (toJsonEntries kvs)
@@ -68,7 +78,7 @@ where
 def VJson.Supported : VJson → Prop
   | .null => True
   | .bool _ => True
-  | .nat _ => True
+  | .nat _ | .neg _ | .decimal _ _ => True
   | .str s => SafeString s
   | .arr xs => supportedList xs
   | .obj kvs => supportedEntries kvs
@@ -84,7 +94,7 @@ where
 def VJson.isSupported : VJson → Bool
   | .null => true
   | .bool _ => true
-  | .nat _ => true
+  | .nat _ | .neg _ | .decimal _ _ => true
   | .str s => isSafeString s
   | .arr xs => isSupportedList xs
   | .obj kvs => isSupportedEntries kvs
@@ -96,12 +106,72 @@ where
     | [] => true
     | (k, v) :: kvs => isSafeString k && v.isSupported && isSupportedEntries kvs
 
+/-- Embed a Lean JSON number without normalizing its mantissa or exponent. -/
+def VJson.ofNumber : JsonNumber → VJson
+  | ⟨.ofNat n, 0⟩ => .nat n
+  | ⟨.negSucc n, 0⟩ => .neg n
+  | ⟨m, k + 1⟩ => .decimal m k
+
+@[simp] theorem VJson.toJson_ofNumber (n : JsonNumber) :
+    (ofNumber n).toJson = .num n := by
+  rcases n with ⟨(_ | _), (_ | _)⟩ <;> rfl
+
+@[simp] theorem VJson.supported_ofNumber (n : JsonNumber) :
+    (ofNumber n).Supported := by
+  rcases n with ⟨(_ | _), (_ | _)⟩ <;> trivial
+
+private def printIntChars : Int → List Char
+  | .ofNat n => printNatChars n
+  | .negSucc n => '-' :: printNatChars (n + 1)
+
+/-- Consume fractional digits while counting decimal places, without scanning the
+    rest of the document or computing a power of ten. -/
+private def parseFraction (negative : Bool) (whole : Nat) (cs : List Char) :
+    Option (VJson × List Char) :=
+  match digits whole 0 cs with
+  | (_, 0, _) => none
+  | (m, k + 1, rest) =>
+    if negative && m == 0 then none
+    else some (.decimal (if negative then -(m : Int) else m) k, rest)
+where
+  digits (m scale : Nat) : List Char → Nat × Nat × List Char
+    | [] => (m, scale, [])
+    | c :: tail =>
+      match digitVal? c with
+      | none => (m, scale, c :: tail)
+      | some d => digits (m * 10 + d) (scale + 1) tail
+
+private def parseNumberTail (m : Int) (cs : List Char) : Option (VJson × List Char) :=
+  if cs.head? = some 'e' then
+    match cs.tail with
+    | '-' :: ds =>
+      match parseNatChars ds with
+      | some (k + 1, rest) => some (.decimal m k, rest)
+      | _ => none
+    | _ => none
+  else if cs.head? = some '.' then
+    parseFraction (m < 0) m.natAbs cs.tail
+  else some (VJson.ofNumber ⟨m, 0⟩, cs)
+
+private def parseNumberChars (c : Char) (cs : List Char) : Option (VJson × List Char) :=
+  if c = '-' then
+    match parseNatChars cs with
+    | some (n + 1, rest) => parseNumberTail (.negSucc n) rest
+    | some (0, '.' :: ds) => parseFraction true 0 ds
+    | _ => none
+  else
+    match parseNatChars (c :: cs) with
+    | some (n, rest) => parseNumberTail (.ofNat n) rest
+    | none => none
+
 /-- Total verified JSON printer (compact, no whitespace). -/
 def printChars : VJson → List Char
   | .null => ['n', 'u', 'l', 'l']
   | .bool true => ['t', 'r', 'u', 'e']
   | .bool false => ['f', 'a', 'l', 's', 'e']
   | .nat n => printNatChars n
+  | .neg n => printIntChars (.negSucc n)
+  | .decimal m k => printIntChars m ++ 'e' :: '-' :: printNatChars (k + 1)
   | .str s => printStringChars s
   | .arr xs => '[' :: printArrChars xs ++ [']']
   | .obj kvs => '{' :: printObjChars kvs ++ ['}']
@@ -147,10 +217,7 @@ def parseFuel : Nat → List Char → Option (VJson × List Char)
         match rest with
         | '}' :: r => some (.obj [], r)
         | _ => parseObjFuel fuel [] rest
-      else
-        match parseNatChars (c :: rest) with
-        | some (n, r) => some (.nat n, r)
-        | none => none
+      else parseNumberChars c rest
 where
   parseArrFuel : Nat → List VJson → List Char → Option (VJson × List Char)
     | 0, _, _ => none
@@ -203,6 +270,49 @@ private theorem digit_not_special {c : Char} {d : Nat} (hd : digitVal? c = some 
   refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
   all_goals (intro heq; subst heq; cases hd)
 
+private theorem printIntChars_head (m : Int) :
+    ∃ c cs, printIntChars m = c :: cs ∧ c ≠ ']' := by
+  cases m with
+  | ofNat n =>
+    obtain ⟨c, cs, hcc, d, hd⟩ := printNatChars_first_digit n
+    exact ⟨c, cs, hcc, (digit_not_special hd).2.2.2.2.2.2⟩
+  | negSucc n => exact ⟨'-', _, rfl, by decide⟩
+
+private theorem parseFuel_printIntChars (m : Int) (rest : List Char) (fuel : Nat)
+    (hrest : ∀ c, rest.head? = some c → digitVal? c = none)
+    (hfuel : (printIntChars m).length ≤ fuel) :
+    parseFuel fuel (printIntChars m ++ rest) = parseNumberTail m rest := by
+  cases fuel with
+  | zero =>
+    obtain ⟨c, cs, hcc, _⟩ := printIntChars_head m
+    simp [hcc] at hfuel
+  | succ fuel =>
+    cases m with
+    | ofNat n =>
+      obtain ⟨c, cs, hcc, d, hd⟩ := printNatChars_first_digit n
+      have ⟨hn, ht, hf, hq, hb, ho, _⟩ := digit_not_special hd
+      have hminus : c ≠ '-' := by intro heq; subst heq; cases hd
+      have hparse := parseNatChars_printNatChars n rest hrest
+      simp only [printIntChars]
+      rw [hcc] at hparse ⊢
+      simp only [List.cons_append, parseFuel, hn, ht, hf, hq, hb, ho, ↓reduceIte,
+        parseNumberChars, hminus]
+      rw [← List.cons_append, hparse]
+    | negSucc n =>
+      simp [printIntChars, parseFuel, parseNumberChars, parseNatChars_printNatChars _ rest hrest]
+
+/-- A suffix that cannot extend an integer token with digits, an exponent, or a fraction. -/
+def NumberBoundary (rest : List Char) : Prop :=
+  ∀ c, rest.head? = some c → digitVal? c = none ∧ c ≠ 'e' ∧ c ≠ '.'
+
+private theorem parseFuel_printInteger (m : Int) (rest : List Char) (fuel : Nat)
+    (hrest : NumberBoundary rest) (hfuel : (printIntChars m).length ≤ fuel) :
+    parseFuel fuel (printIntChars m ++ rest) = some (VJson.ofNumber ⟨m, 0⟩, rest) := by
+  rw [parseFuel_printIntChars m rest fuel (fun c h => (hrest c h).1) hfuel]
+  have he : rest.head? ≠ some 'e' := fun h => (hrest 'e' h).2.1 rfl
+  have hp : rest.head? ≠ some '.' := fun h => (hrest '.' h).2.2 rfl
+  simp [parseNumberTail, he, hp]
+
 private theorem printChars_head_not_rbracket (u : VJson) :
     ∃ c cs, printChars u = c :: cs ∧ c ≠ ']' := by
   cases u with
@@ -211,9 +321,11 @@ private theorem printChars_head_not_rbracket (u : VJson) :
     cases b
     · exact ⟨'f', ['a', 'l', 's', 'e'], rfl, by decide⟩
     · exact ⟨'t', ['r', 'u', 'e'], rfl, by decide⟩
-  | nat n =>
-    obtain ⟨c, cs, hcc, d, hd⟩ := printNatChars_first_digit n
-    exact ⟨c, cs, hcc, (digit_not_special hd).2.2.2.2.2.2⟩
+  | nat n => exact printIntChars_head (.ofNat n)
+  | neg n => exact printIntChars_head (.negSucc n)
+  | decimal m k =>
+    obtain ⟨c, cs, hcc, hc⟩ := printIntChars_head m
+    exact ⟨c, cs ++ 'e' :: '-' :: printNatChars (k + 1), by simp [printChars, hcc], hc⟩
   | str s => exact ⟨'"', escapeChars s.toList ++ ['"'], rfl, by decide⟩
   | arr xs => exact ⟨'[', printChars.printArrChars xs ++ [']'], rfl, by decide⟩
   | obj kvs => exact ⟨'{', printChars.printObjChars kvs ++ ['}'], rfl, by decide⟩
@@ -254,7 +366,7 @@ private theorem supportedEntries_mem {kvs : List (String × VJson)}
 private theorem parseArrFuel_printArrChars
     (xs : List VJson) (acc : List VJson) (rest : List Char) (fuel : Nat)
     (hxs : xs ≠ [])
-    (ih : ∀ x ∈ xs, ∀ r f, (∀ c, r.head? = some c → digitVal? c = none) →
+    (ih : ∀ x ∈ xs, ∀ r f, NumberBoundary r →
       (printChars x).length ≤ f → parseFuel f (printChars x ++ r) = some (x, r))
     (hfuel : (printChars.printArrChars xs).length + 1 ≤ fuel) :
     parseFuel.parseArrFuel fuel acc (printChars.printArrChars xs ++ ']' :: rest) =
@@ -267,12 +379,12 @@ private theorem parseArrFuel_printArrChars
     | succ fuel =>
       cases tl with
       | nil =>
-        have hx := ih x (by simp) (']' :: rest) fuel (by intro c hc; cases hc; rfl) (by
+        have hx := ih x (by simp) (']' :: rest) fuel (by intro c hc; cases hc; decide) (by
           simp only [printChars.printArrChars] at hfuel; omega)
         simp only [printChars.printArrChars, parseFuel.parseArrFuel, hx]
       | cons y ys =>
         have hx := ih x (by simp) (',' :: (printChars.printArrChars (y :: ys) ++ ']' :: rest)) fuel
-          (by intro c hc; cases hc; rfl) (by
+          (by intro c hc; cases hc; decide) (by
             simp only [printChars.printArrChars, List.length_append, List.length_cons] at hfuel
             omega)
         simp only [printChars.printArrChars, List.append_assoc, List.cons_append,
@@ -288,7 +400,7 @@ private theorem parseObjFuel_printObjChars
     (kvs : List (String × VJson)) (acc : List (String × VJson)) (rest : List Char) (fuel : Nat)
     (hkvs : kvs ≠ [])
     (hkeys : ∀ kv ∈ kvs, SafeString kv.1)
-    (ih : ∀ kv ∈ kvs, ∀ r f, (∀ c, r.head? = some c → digitVal? c = none) →
+    (ih : ∀ kv ∈ kvs, ∀ r f, NumberBoundary r →
       (printChars kv.2).length ≤ f → parseFuel f (printChars kv.2 ++ r) = some (kv.2, r))
     (hfuel : (printChars.printObjChars kvs).length + 1 ≤ fuel) :
     parseFuel.parseObjFuel fuel acc (printChars.printObjChars kvs ++ '}' :: rest) =
@@ -304,7 +416,7 @@ private theorem parseObjFuel_printObjChars
       cases tl with
       | nil =>
         have hv : parseFuel fuel (printChars v ++ '}' :: rest) = some (v, '}' :: rest) :=
-          ih (k, v) (by simp) ('}' :: rest) fuel (by intro c hc; cases hc; rfl) (by
+          ih (k, v) (by simp) ('}' :: rest) fuel (by intro c hc; cases hc; decide) (by
             dsimp only
             simp only [printChars.printObjChars, printStringChars, List.length_append,
               List.length_cons] at hfuel
@@ -317,7 +429,7 @@ private theorem parseObjFuel_printObjChars
         have hv : parseFuel fuel (printChars v ++ ',' :: (printChars.printObjChars (p :: ps) ++ '}' :: rest)) =
             some (v, ',' :: (printChars.printObjChars (p :: ps) ++ '}' :: rest)) :=
           ih (k, v) (by simp) (',' :: (printChars.printObjChars (p :: ps) ++ '}' :: rest)) fuel
-            (by intro c hc; cases hc; rfl) (by
+            (by intro c hc; cases hc; decide) (by
               dsimp only
               simp only [printChars.printObjChars, printStringChars, List.length_append,
                 List.length_cons] at hfuel
@@ -336,10 +448,10 @@ private theorem parseObjFuel_printObjChars
             omega)
         simpa [List.reverse_cons, List.append_assoc] using hrec
 
-/-- Main streaming round-trip theorem: `parseFuel` inverts `printChars` for any `Supported` `VJson`. -/
+/-- Streaming round-trip with a suffix that cannot extend a number token. -/
 theorem parseFuel_printChars (v : VJson) (hsup : v.Supported)
     (rest : List Char) (fuel : Nat)
-    (hrest : ∀ c, rest.head? = some c → digitVal? c = none)
+    (hrest : NumberBoundary rest)
     (hfuel : (printChars v).length ≤ fuel) :
     parseFuel fuel (printChars v ++ rest) = some (v, rest) := by
   match v with
@@ -351,19 +463,13 @@ theorem parseFuel_printChars (v : VJson) (hsup : v.Supported)
     cases fuel with
     | zero => cases b <;> simp [printChars] at hfuel
     | succ fuel => cases b <;> simp [printChars, parseFuel]
-  | .nat n =>
-    cases fuel with
-    | zero =>
-      obtain ⟨c, cs, hcc, _⟩ := printNatChars_first_digit n
-      simp [printChars, hcc] at hfuel
-    | succ fuel =>
-      obtain ⟨c, cs, hcc, d, hd⟩ := printNatChars_first_digit n
-      have ⟨hn, ht, hf, hq, hb, ho, _⟩ := digit_not_special hd
-      have hparse := parseNatChars_printNatChars n rest hrest
-      simp only [printChars]
-      rw [hcc] at hparse ⊢
-      simp only [List.cons_append, parseFuel, hn, ht, hf, hq, hb, ho, ↓reduceIte]
-      rw [← List.cons_append, hparse]
+  | .nat n => exact parseFuel_printInteger (.ofNat n) rest fuel hrest hfuel
+  | .neg n => exact parseFuel_printInteger (.negSucc n) rest fuel hrest hfuel
+  | .decimal m k =>
+    simp only [printChars, List.length_append] at hfuel
+    simp only [printChars, List.append_assoc, List.cons_append]
+    rw [parseFuel_printIntChars m _ fuel (by intro c hc; cases hc; rfl) (by omega)]
+    simp [parseNumberTail, parseNatChars_printNatChars _ rest (fun c h => (hrest c h).1)]
   | .str s =>
     cases fuel with
     | zero => simp [printChars, printStringChars] at hfuel
@@ -456,6 +562,11 @@ theorem parse_print (v : VJson) (h : v.Supported) :
 theorem parseJson_print (v : VJson) (h : v.Supported) :
     parseJson (print v) = some v.toJson := by
   simp [parseJson, parse_print v h]
+
+/-- Every Lean JSON number survives exact serialization, including its decimal scale. -/
+@[simp] theorem parseJson_print_ofNumber (n : JsonNumber) :
+    parseJson (print (VJson.ofNumber n)) = some (.num n) := by
+  rw [parseJson_print _ (VJson.supported_ofNumber n), VJson.toJson_ofNumber]
 
 /-- End-to-end string-level validation round-trip for any `LawfulModel` whose
     `dumpJsonValue a` is represented by a `Supported` `VJson`. Zero axioms beyond
