@@ -1,0 +1,18 @@
+name = "leandantic"
+version = "0.1.0"
+defaultTargets = ["Leandantic", "Examples", "leandantic-demo"]
+testDriver = "tests"
+
+[[lean_lib]]
+name = "Leandantic"
+
+[[lean_lib]]
+name = "Examples"
+
+[[lean_exe]]
+name = "leandantic-demo"
+root = "Main"
+
+[[lean_exe]]
+name = "tests"
+root = "Tests"

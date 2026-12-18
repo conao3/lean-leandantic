@@ -1,0 +1,222 @@
+import Leandantic.Validated
+
+/-!
+# Field codecs
+
+A `Codec α` knows how to *validate* (decode, with structured errors) a JSON value
+into an `α`, and how to *dump* (encode) an `α` back to JSON.
+
+`Codec.Lawful c` is the round-trip law `c.decode p (c.encode a) = .ok a`; every
+built-in codec has a proved `Lawful` instance, and the instances compose.
+-/
+
+namespace Leandantic
+open Lean
+
+structure Codec (α : Type) where
+  decode : Path → Json → Validated α
+  encode : α → Json
+
+/-- Round-trip law: dumping a value and validating it again gives the value back. -/
+class Codec.Lawful {α : Type} (c : Codec α) : Prop where
+  roundTrip : ∀ (a : α) (p : Path), c.decode p (c.encode a) = .ok a
+
+/-- The codec never dumps `null` (needed to make `Option` lossless). -/
+class Codec.NonNull {α : Type} (c : Codec α) : Prop where
+  encode_ne_null : ∀ (a : α), c.encode a ≠ .null
+
+namespace Codec
+
+/-! ## Primitive codecs -/
+
+/-- Strict string. -/
+def string : Codec String where
+  decode p j := match j with
+    | .str s => .ok s
+    | j => .fail p .stringType "Input should be a valid string" j
+  encode s := .str s
+
+instance : Lawful string := ⟨fun _ _ => rfl⟩
+instance : NonNull string := ⟨fun _ h => Json.noConfusion h⟩
+
+/-- Natural number, *lax* like Pydantic: accepts `24`, `24.0` and `"24"`. -/
+def nat : Codec Nat where
+  decode p j := match j with
+    | .num ⟨.ofNat m, 0⟩ => .ok m
+    | .num ⟨.ofNat m, e + 1⟩ =>
+      -- `m * 10^-(e+1)`. Never build a `10 ^ (e+1)` larger than needed: a zero mantissa is
+      -- `0`, and if `m.log2 < e + 1` then `m < 2^(e+1) ≤ 10^(e+1)`, so `m ≠ 0` is not a
+      -- multiple of `10^(e+1)`: the value is fractional. Otherwise `10^(e+1)` is at most
+      -- about 3.4 times the bit size of `m`, i.e. proportional to the input.
+      if m = 0 then .ok 0
+      else if m.log2 < e + 1 then
+        .fail p .natType "Input should be a valid natural number, got a fractional number" j
+      else if m % 10 ^ (e + 1) = 0 then .ok (m / 10 ^ (e + 1))
+      else .fail p .natType "Input should be a valid natural number, got a fractional number" j
+    | .num _ => .fail p .natType "Input should be a valid natural number, got a negative number" j
+    | .str s => match s.toNat? with
+      | some m => .ok m
+      | none => .fail p .natParsing
+          "Input should be a valid natural number, unable to parse string as a natural number" j
+    | j => .fail p .natType "Input should be a valid natural number" j
+  encode n := .num ⟨.ofNat n, 0⟩
+
+instance : Lawful nat := ⟨fun _ _ => rfl⟩
+instance : NonNull nat := ⟨fun _ h => Json.noConfusion h⟩
+
+/-- Boolean; also accepts the strings `"true"` / `"false"`. -/
+def bool : Codec Bool where
+  decode p j := match j with
+    | .bool b => .ok b
+    | .str "true" => .ok true
+    | .str "false" => .ok false
+    | .str _ => .fail p .boolParsing "Input should be a valid boolean, unable to interpret input" j
+    | j => .fail p .boolType "Input should be a valid boolean" j
+  encode b := .bool b
+
+instance : Lawful bool := ⟨fun _ _ => rfl⟩
+instance : NonNull bool := ⟨fun _ h => Json.noConfusion h⟩
+
+/-! ## Constraints: refinement into a subtype
+
+A constrained codec produces `{a // P a}`: the constraint is not just checked,
+it is carried as a *proof* in the validated value. -/
+
+def refine (c : Codec α) (P : α → Prop) [DecidablePred P] (code : ErrorCode)
+    (msg : α → String) : Codec {a // P a} where
+  decode p j := match c.decode p j with
+    | .ok a => if h : P a then .ok ⟨a, h⟩ else .fail p code (msg a) j
+    | .err e => .err e
+  encode v := c.encode v.val
+
+instance {c : Codec α} {P : α → Prop} [DecidablePred P] {code : ErrorCode} {msg : α → String}
+    [Lawful c] : Lawful (c.refine P code msg) where
+  roundTrip a p := by
+    simp only [refine, Lawful.roundTrip, a.property, dite_true]
+
+instance {c : Codec α} {P : α → Prop} [DecidablePred P] {code : ErrorCode} {msg : α → String}
+    [NonNull c] : NonNull (c.refine P code msg) := ⟨fun a => NonNull.encode_ne_null (c := c) a.val⟩
+
+/-- `lo ≤ x` (Pydantic's `ge`). -/
+abbrev atLeast (c : Codec Nat) (lo : Nat) : Codec {n : Nat // lo ≤ n} :=
+  c.refine (lo ≤ ·) .greaterThanEqual (fun _ => s!"Input should be greater than or equal to {lo}")
+
+/-- `x ≤ hi` (Pydantic's `le`). -/
+abbrev atMost (c : Codec Nat) (hi : Nat) : Codec {n : Nat // n ≤ hi} :=
+  c.refine (· ≤ hi) .lessThanEqual (fun _ => s!"Input should be less than or equal to {hi}")
+
+/-- `n ≤ s.length` (Pydantic's `min_length`). -/
+abbrev minLength (c : Codec String) (n : Nat) : Codec {s : String // n ≤ s.length} :=
+  c.refine (n ≤ ·.length) .stringTooShort
+    (fun _ => s!"String should have at least {n} character{if n == 1 then "" else "s"}")
+
+/-- `s.length ≤ n` (Pydantic's `max_length`). -/
+abbrev maxLength (c : Codec String) (n : Nat) : Codec {s : String // s.length ≤ n} :=
+  c.refine (·.length ≤ n) .stringTooLong
+    (fun _ => s!"String should have at most {n} character{if n == 1 then "" else "s"}")
+
+/-! ## Lists -/
+
+def decodeList (c : Codec α) (p : Path) : Nat → List Json → Validated (List α)
+  | _, [] => .ok []
+  | i, x :: xs => Validated.map2 List.cons (c.decode (p.push (.index i)) x) (decodeList c p (i + 1) xs)
+
+/-! ### Tail-recursive list decoding
+
+`decodeList` is the specification (used in the proofs). At run time the compiler uses
+`decodeListImpl` instead (`@[csimp]`, proved equal): it is tail-recursive, so long lists
+do not grow the stack, and it appends each element's errors to one accumulator array
+(amortised linear) instead of re-copying nested `e1 ++ e2` arrays. Order is unchanged. -/
+
+/-- One accumulator step: the same case split as `Validated.seq`. -/
+def stepAcc : Validated (Array α) → Validated α → Validated (Array α)
+  | .ok vs, .ok a => .ok (vs.push a)
+  | .ok _, .err e => .err e
+  | .err es, .ok _ => .err es
+  | .err es, .err e => .err (es ++ e)
+
+/-- Combine an accumulator with the result for the rest of the list. -/
+def finishAcc : Validated (Array α) → Validated (List α) → Validated (List α)
+  | .ok vs, .ok l => .ok (vs.toList ++ l)
+  | .ok _, .err e => .err e
+  | .err es, .ok _ => .err es
+  | .err es, .err e => .err (es ++ e)
+
+def decodeListTR (c : Codec α) (p : Path) : Nat → List Json → Validated (Array α) → Validated (List α)
+  | _, [], .ok vs => .ok vs.toList
+  | _, [], .err es => .err es
+  | i, x :: xs, acc => decodeListTR c p (i + 1) xs (stepAcc acc (c.decode (p.push (.index i)) x))
+
+theorem decodeListTR_eq (c : Codec α) (p : Path) :
+    ∀ (xs : List Json) (i : Nat) (acc : Validated (Array α)),
+      decodeListTR c p i xs acc = finishAcc acc (decodeList c p i xs)
+  | [], i, acc => by cases acc <;> simp [decodeListTR, decodeList, finishAcc]
+  | x :: xs, i, acc => by
+    rw [decodeListTR, decodeListTR_eq c p xs (i + 1)]
+    simp only [decodeList]
+    generalize c.decode (p.push (.index i)) x = d
+    generalize decodeList c p (i + 1) xs = r
+    cases acc <;> cases d <;> cases r <;>
+      simp [stepAcc, finishAcc, Validated.map2, Validated.map, Validated.seq, Array.append_assoc]
+
+def decodeListImpl (c : Codec α) (p : Path) (i : Nat) (xs : List Json) : Validated (List α) :=
+  decodeListTR c p i xs (.ok #[])
+
+@[csimp] theorem decodeList_eq_impl : @decodeList = @decodeListImpl := by
+  funext α c p i xs
+  rw [decodeListImpl, decodeListTR_eq]
+  generalize decodeList c p i xs = r
+  cases r <;> simp [finishAcc]
+
+/-- Homogeneous list; every bad element is reported with its index. -/
+def list (c : Codec α) : Codec (List α) where
+  decode p j := match j with
+    | .arr xs => decodeList c p 0 xs.toList
+    | j => .fail p .listType "Input should be a valid list" j
+  encode l := .arr (l.map c.encode).toArray
+
+theorem decodeList_map (c : Codec α) [Lawful c] (p : Path) :
+    ∀ (l : List α) (i : Nat), decodeList c p i (l.map c.encode) = .ok l
+  | [], _ => rfl
+  | a :: l, i => by
+    simp only [List.map_cons, decodeList, Lawful.roundTrip, decodeList_map c p l (i + 1)]
+    rfl
+
+instance {c : Codec α} [Lawful c] : Lawful (list c) where
+  roundTrip l p := by
+    show decodeList c p 0 (l.map c.encode).toArray.toList = .ok l
+    rw [List.toList_toArray]
+    exact decodeList_map c p l 0
+
+instance {c : Codec α} : NonNull (list c) := ⟨fun _ h => Json.noConfusion h⟩
+
+
+/-! ## Optional values -/
+
+/-- `null` ↦ `none`; anything else is validated by the inner codec. -/
+def option (c : Codec α) : Codec (Option α) where
+  decode p j := match j with
+    | .null => .ok none
+    | j => (c.decode p j).map some
+  encode
+    | none => .null
+    | some a => c.encode a
+
+instance {c : Codec α} [Lawful c] [NonNull c] : Lawful (option c) where
+  roundTrip o p := by
+    cases o with
+    | none => rfl
+    | some a =>
+      have rt := Lawful.roundTrip (c := c) a p
+      have hne := NonNull.encode_ne_null (c := c) a
+      show (match c.encode a with
+        | .null => .ok none
+        | j => (c.decode p j).map some) = Validated.ok (some a)
+      revert rt hne
+      generalize c.encode a = j
+      intro rt hne
+      cases j <;> simp_all [Validated.map]
+
+end Codec
+
+end Leandantic
