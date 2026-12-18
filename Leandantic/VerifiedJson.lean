@@ -9,17 +9,21 @@ are `partial` in Lean 4.35.0, so the kernel cannot unfold them to prove an uncon
 string-level round-trip theorem for `Model.validateJson (Model.dumpJson a)` without adding
 an axiom.
 
-This module provides a **total, axiom-free** JSON AST (`VJson`), printer (`print`), and
-parser (`parse`) covering the fragment of `Lean.Json` values produced by Leandantic models:
+This module provides a **total** JSON AST (`VJson`), printer (`print`), and
+parser (`parse`) with **no new axioms** (only Lean's standard axioms `propext`,
+`Classical.choice`, and `Quot.sound`), covering the fragment of `Lean.Json` values
+produced by Leandantic models:
 - `null`
 - `Bool` (`true`, `false`)
-- non-negative integers (`Nat`, corresponding to `Json.num ⟨Int.ofNat n, 0⟩`)
+- non-negative integers (`Nat`, corresponding to `Json.num ⟨Int.ofNat n, 0⟩`,
+  rejecting RFC 8259 leading zeros such as `01`)
 - strings over `SafeChar` (printable ASCII `0x20..0x7E` plus `\n`, `\r`, `\t`, with standard
-  JSON escaping for `\"`, `\\`, `\n`, `\r`, `\t`)
+  JSON escaping for `\"`, `\\`, `\n`, `\r`, `\t`; the parser rejects raw unescaped
+  control characters `< 0x20` in both string values and object keys)
 - arrays of `VJson`
 - objects (`List (String × VJson)`) with `SafeString` keys
 
-Main proved results (zero `sorry`, zero new axioms, zero `native_decide`):
+Main proved results (zero `sorry`, no new axioms, zero `native_decide`):
 - `parseStringChars_printStringChars`: exact string escaping/unescaping round-trip.
 - `parseNatChars_printNatChars`: exact base-10 natural number printing/parsing round-trip.
 - `parse_print`: for every `v : VJson` with `v.Supported`, `parse (print v) = some v`.
@@ -104,9 +108,11 @@ def parseStringBody : List Char → Option (List Char × List Char)
       | some (cs, rest') => some (d :: cs, rest')
   | '\\' :: [] => none
   | c :: rest =>
-    match parseStringBody rest with
-    | none => none
-    | some (cs, rest') => some (c :: cs, rest')
+    if ' ' ≤ c then
+      match parseStringBody rest with
+      | none => none
+      | some (cs, rest') => some (c :: cs, rest')
+    else none
 
 def parseStringChars : List Char → Option (String × List Char)
   | '"' :: rest =>
@@ -135,7 +141,14 @@ theorem parseStringBody_escapeChars (cs rest : List Char)
           · subst h4; simp [escapeChar, parseStringBody, ih']
           · by_cases h5 : c = '\t'
             · subst h5; simp [escapeChar, parseStringBody, ih']
-            · simp [escapeChar, h1, h2, h3, h4, h5, parseStringBody, ih']
+            · have hsafe : SafeChar c := h c (by simp)
+              have hge : ' ' ≤ c := by
+                rcases hsafe with ⟨hlo, _⟩ | h' | h' | h'
+                · exact hlo
+                · exact absurd h' h3
+                · exact absurd h' h4
+                · exact absurd h' h5
+              simp [escapeChar, h1, h2, h3, h4, h5, parseStringBody, hge, ih']
 
 theorem parseStringChars_printStringChars (s : String) (rest : List Char)
     (h : SafeString s) :
@@ -171,9 +184,14 @@ def parseNatAcc (acc : Nat) : List Char → Nat × List Char
 def parseNatChars : List Char → Option (Nat × List Char)
   | [] => none
   | c :: cs =>
-    match digitVal? c with
-    | some d => some (parseNatAcc d cs)
-    | none => none
+    if c = '0' then
+      match cs with
+      | c' :: _ => if (digitVal? c').isSome then none else some (0, cs)
+      | [] => some (0, [])
+    else
+      match digitVal? c with
+      | some d => some (parseNatAcc d cs)
+      | none => none
 
 private theorem digitVal?_digitChar {d : Nat} (hd : d < 10) :
     digitVal? (digitChar d) = some d := by
@@ -230,33 +248,69 @@ private theorem parseNatAcc_printNatPos (acc n : Nat) (hacc : acc = 0 ∨ 0 < n)
       rw [Nat.add_mul, Nat.mul_assoc]
       omega
 
+private theorem printNatPos_head_ne_zero {n : Nat} (hn : 0 < n) :
+    (printNatPos n).head? ≠ some '0' := by
+  induction n using Nat.strongRecOn with
+  | ind n ih =>
+    unfold printNatPos
+    split
+    · next h =>
+      rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n
+      all_goals first | omega | decide
+    · next h =>
+      have hdiv_pos : 0 < n / 10 := by omega
+      have hdiv_lt : n / 10 < n := by omega
+      have hne : printNatPos (n / 10) ≠ [] := by
+        unfold printNatPos; split <;> simp
+      have hhd := ih (n / 10) hdiv_lt hdiv_pos
+      cases hp : printNatPos (n / 10) with
+      | nil => exact absurd hp hne
+      | cons c cs =>
+        rw [hp] at hhd
+        simpa [List.cons_append] using hhd
+
 theorem parseNatChars_printNatChars (n : Nat) (rest : List Char)
     (hrest : ∀ c, rest.head? = some c → digitVal? c = none) :
     parseNatChars (printNatChars n ++ rest) = some (n, rest) := by
-  have hne : printNatPos n ≠ [] := by
-    unfold printNatPos
-    split <;> simp
-  cases hcons : printNatPos n with
-  | nil => exact absurd hcons hne
-  | cons c cs =>
-    have hc : ∃ d, digitVal? c = some d :=
-      printNatPos_all_digits n c (by rw [hcons]; simp)
-    obtain ⟨d, hd⟩ := hc
-    have hcs : ∀ x ∈ cs, ∃ d', digitVal? x = some d' :=
-      fun x hx => printNatPos_all_digits n x (by rw [hcons]; simp [hx])
-    simp only [printNatChars, hcons, List.cons_append, parseNatChars, hd]
-    rw [parseNatAcc_append d cs rest hcs]
-    have hval : (parseNatAcc d cs).1 = n := by
-      have h0 := parseNatAcc_printNatPos 0 n (Or.inl rfl)
-      rw [hcons] at h0
-      simp only [parseNatAcc, hd, Nat.zero_mul, Nat.zero_add] at h0
-      exact h0
-    rw [hval]
+  cases n with
+  | zero =>
+    have h0 : printNatChars 0 = ['0'] := by unfold printNatChars printNatPos; rfl
+    rw [h0]
     cases rest with
-    | nil => simp [parseNatAcc]
+    | nil => rfl
     | cons r rs =>
       have hr : digitVal? r = none := hrest r rfl
-      simp [parseNatAcc, hr]
+      simp [parseNatChars, hr]
+  | succ m =>
+    have hne : printNatPos (m + 1) ≠ [] := by
+      unfold printNatPos
+      split <;> simp
+    have hnz : (printNatPos (m + 1)).head? ≠ some '0' :=
+      printNatPos_head_ne_zero (Nat.succ_pos m)
+    cases hcons : printNatPos (m + 1) with
+    | nil => exact absurd hcons hne
+    | cons c cs =>
+      rw [hcons] at hnz
+      have hc0 : c ≠ '0' := by
+        intro heq; apply hnz; simp [heq]
+      have hc : ∃ d, digitVal? c = some d :=
+        printNatPos_all_digits (m + 1) c (by rw [hcons]; simp)
+      obtain ⟨d, hd⟩ := hc
+      have hcs : ∀ x ∈ cs, ∃ d', digitVal? x = some d' :=
+        fun x hx => printNatPos_all_digits (m + 1) x (by rw [hcons]; simp [hx])
+      simp only [printNatChars, hcons, List.cons_append, parseNatChars, hc0, ↓reduceIte, hd]
+      rw [parseNatAcc_append d cs rest hcs]
+      have hval : (parseNatAcc d cs).1 = m + 1 := by
+        have h0 := parseNatAcc_printNatPos 0 (m + 1) (Or.inl rfl)
+        rw [hcons] at h0
+        simp only [parseNatAcc, hd, Nat.zero_mul, Nat.zero_add] at h0
+        exact h0
+      rw [hval]
+      cases rest with
+      | nil => simp [parseNatAcc]
+      | cons r rs =>
+        have hr : digitVal? r = none := hrest r rfl
+        simp [parseNatAcc, hr]
 
 /-! ### Verified JSON AST, printer, parser, and exact round-trip theorem -/
 
