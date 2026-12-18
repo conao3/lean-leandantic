@@ -114,7 +114,7 @@ declare_syntax_cat leandantic_item
 syntax withPosition(ident (&"as" str)? " : " term (" := " term)?) : leandantic_item
 
 /-- One cross-field validation check: `where "code" : pred => "message"`. -/
-syntax withPosition("where " str " : " term " => " str) : leandantic_item
+syntax withPosition("where " str (&"at" ident)? " : " term " => " str) : leandantic_item
 
 /-- Declare a model: structure, schema, `Model`/`LawfulModel` instances, JSON Schema and API. -/
 syntax (docComment)? "leandantic_model " ident ("(" leandantic_opt,+ ")")? " where"
@@ -127,11 +127,16 @@ macro_rules
     let mut isStrict := false
     let mut forbidExtra := false
     let mut deriveInstances := false
+    let mut seenOptions : Array Name := #[]
     if let some optArr := opts then
       for opt in optArr.getElems do
         match opt with
         | `(leandantic_opt| $k:ident := $v:term) =>
-          match k.getId.eraseMacroScopes with
+          let option := k.getId.eraseMacroScopes
+          if seenOptions.contains option then
+            Macro.throwErrorAt k s!"leandantic_model: duplicate option '{option}'"
+          seenOptions := seenOptions.push option
+          match option with
           | `strict =>
             match v with
             | `(true) => isStrict := true
@@ -159,11 +164,20 @@ macro_rules
     let mut fieldProofs : Array Term := #[]
     let mut cursor ← `(ha)
     let mut seenKeys : Array (String × String) := #[]
+    let reserved : List Name := [`mk, `rec, `recOn, `casesOn, `noConfusion, `noConfusionType,
+      `ctorIdx, `ctorElim, `below, `brecOn, `sizeOf_spec, `ext, `ext_iff, `baseSchema,
+      `checks, `schema, `Valid, `schema_at_valid, `onModel, `lawfulModel, `validate,
+      `validateJson, `validateJsonWith, `validateJsonWithOptions, `dumpJsonValue, `dumpJson,
+      `jsonSchema, `jsonSchemaString, `validate_dumpJsonValue, `validate_dumpJsonValue_of_valid,
+      `dump_keys, `validate_rejects_unknown, `validate_ignores_unknown, `validate_checks_ok]
     let mut checkTerms : Array Term := #[]
     for item in items do
       match item with
       | `(leandantic_item| $n:ident $[as $alias?]? : $c:term $[:= $d?]?) =>
-        let fieldName := n.getId.eraseMacroScopes.toString (escape := false)
+        let fieldId := n.getId.eraseMacroScopes
+        let fieldName := fieldId.toString (escape := false)
+        if reserved.contains fieldId then
+          Macro.throwErrorAt n s!"leandantic_model: field '{fieldName}' conflicts with a generated name; rename the Lean field and preserve the JSON key with 'as \"{fieldName}\"'"
         let key := match alias? with
           | some s => s.getString
           | none => fieldName
@@ -176,13 +190,13 @@ macro_rules
         let codecTerm ← if isStrict then `(Leandantic.Codec.strict ($c)) else `($c)
         let d? ← d?.mapM fun d => `(field_default% ($d))
         let fld ← match d? with
-          | some d => `(Leandantic.fieldD $(quote key) $codecTerm ($d) $getter)
+          | some d => `(Leandantic.fieldDValidated $(quote key) $codecTerm ($d) $getter)
           | none => `(Leandantic.field $(quote key) $codecTerm $getter)
         codecs := codecs.push codecTerm
         predicates := predicates.push (← `(Leandantic.Codec.Valid $codecTerm ($(mk n.getId) a)))
         let h ← `(($cursor).1)
         let fp ← match d? with
-          | some d => `(Leandantic.ObjCodec.At.fieldD' $(quote key) $codecTerm ($d) $getter a $h b)
+          | some d => `(Leandantic.ObjCodec.At.fieldDValidated' $(quote key) $codecTerm ($d) $getter a $h b)
           | none => `(Leandantic.ObjCodec.At.field' $(quote key) $codecTerm $getter a $h b)
         fieldProofs := fieldProofs.push fp
         cursor ← `(($cursor).2)
@@ -191,8 +205,16 @@ macro_rules
         defs := defs.push d?
         flds := flds.push fld
         keys := keys.push (quote key)
-      | `(leandantic_item| where $code:str : $pred:term => $msg:str) =>
-        let chk ← `(Leandantic.ModelCheck.ofPred (α := $t) ($pred) (Leandantic.ErrorCode.custom $code) (fun _ => $msg))
+      | `(leandantic_item| where $code:str $[at $fieldName:ident]? : $pred:term => $msg:str) =>
+        let loc ← match fieldName with
+          | none => `(#[])
+          | some name =>
+            let fieldId := name.getId.eraseMacroScopes.toString (escape := false)
+            let some (wireKey, _) := seenKeys.find? (fun kv => kv.2 == fieldId)
+              | Macro.throwErrorAt name s!"leandantic_model: unknown field '{fieldId}' in check location (declare it before the check)"
+            `(#[Leandantic.PathSeg.key $(quote wireKey)])
+        let chk ← `(Leandantic.ModelCheck.ofPred (α := $t) ($pred)
+          (Leandantic.ErrorCode.custom $code) (fun _ => $msg) $loc)
         checkTerms := checkTerms.push chk
       | _ => Macro.throwUnsupported
     if flds.isEmpty then Macro.throwError "leandantic_model: at least one field is required"

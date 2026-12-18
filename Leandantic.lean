@@ -11,6 +11,7 @@ import Leandantic.Formats
 import Leandantic.StringMap
 import Leandantic.VerifiedJson
 import Leandantic.DSL
+import Leandantic.TypeAdapter
 
 /-!
 # Leandantic

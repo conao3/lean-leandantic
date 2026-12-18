@@ -129,6 +129,9 @@ def ErrorDetail.toJson (e : ErrorDetail) (withInput : Bool := false) : Json :=
     | true, some j => base ++ [("input", j)]
     | _, _ => base)
 
+/-- RFC 6901 JSON Pointer for this structured error location. -/
+def ErrorDetail.pointer (e : ErrorDetail) : String := renderPointer e.loc
+
 /-- Human-readable form; `input=...` only with `withInput := true`. -/
 def ErrorDetail.render (e : ErrorDetail) (withInput : Bool := false) : String :=
   let inp := match withInput, e.input with

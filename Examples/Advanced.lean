@@ -189,3 +189,42 @@ leandantic_model NullableLayers where
 example : ¬ NullableLayers.Valid ⟨some none⟩ := by
   intro h
   exact h.1.2 rfl
+
+/-- A check attached to a Lean field follows that field's JSON alias. -/
+leandantic_model CheckedRange (extra := .forbid) where
+  low : Nat
+  high as "end" : Nat
+  where "bad_order" at high : (fun r => r.low < r.high) => "low must be less than high"
+
+leandantic_model DefaultsEnvelope (strict := true) where
+  range as "primary_range" : CheckedRange := { low := 8, high := 4 }
+  ranges : List CheckedRange := [{ low := 2, high := 2 }]
+  fallback : Option CheckedRange := some { low := 1, high := 0 }
+
+leandantic_model GoodDefaultsEnvelope where
+  range as "primary_range" : CheckedRange := { low := 1, high := 2 }
+  ranges : List CheckedRange := [{ low := 2, high := 3 }]
+  fallback : Option CheckedRange := some { low := 3, high := 4 }
+
+abbrev arrayAdapter : TypeAdapter (List CheckedRange) :=
+  { codec := Codec.list (Codec.model CheckedRange), title := "Ranges", strict := true }
+
+theorem arrayAdapterRoundTrip (rs : List CheckedRange) (h : ∀ r ∈ rs, r.low < r.high) :
+    arrayAdapter.validate (arrayAdapter.dumpJsonValue rs) = .ok rs := by
+  apply TypeAdapter.validate_dumpJsonValue_of_valid
+  intro r hr
+  refine ⟨trivial, trivial, ?_⟩
+  rw [CheckedRange.checks, ModelCheck.passes_all_iff]
+  intro chk hc
+  simp only [List.mem_singleton] at hc
+  rw [hc, ModelCheck.passes_ofPred_iff]
+  exact h r hr
+
+abbrev verifiedAdapter : TypeAdapter (List Nat) := { codec := Codec.list Codec.nat }
+
+theorem verifiedAdapterRoundTrip :
+    verifiedAdapter.validateVerified (VerifiedJson.print (.arr [.nat 1, .nat 2])) = .ok [1, 2] := by
+  refine TypeAdapter.validateVerified_of_dumpJsonValue verifiedAdapter [1, 2] ?_ (.arr [.nat 1, .nat 2]) ?_ rfl
+  · intro _ _
+    trivial
+  · exact ⟨trivial, trivial, trivial⟩

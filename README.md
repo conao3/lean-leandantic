@@ -139,6 +139,28 @@ is not part of the generated structure's type, Leandantic keeps the proof bounda
 - Checked models nest inside lists, options and string-key maps, including in strict outer models. The generated `T.Valid` predicate composes the field and cross-field validity conditions; `Schedule.roundtrip` in `Examples/Advanced.lean` proves the result from the actual ordering of every nested booking.
 - No false unconditional `LawfulModel` instance is generated when runtime cross-field checks exist.
 
+### Defaults and targeted cross-field checks
+
+A DSL default remains a Lean structure default. When its JSON key is omitted,
+the codec validates the default's encoding in the selected mode. An invalid
+nested default is reported at the same wire path as invalid supplied data.
+Low-level fieldD retains its original trusted-default behavior; use
+fieldDValidated to opt into checking there.
+
+Write where "bad_order" at endTime : (fun x => x.startTime < x.endTime) =>
+"end must be after start" to attach a check to a previously declared Lean
+field. The error points to that field's JSON alias, also when nested in an
+array or dictionary. Without at, the path points to the model itself.
+
+### Top-level values and collections
+
+TypeAdapter.ofType (List (Option Nat)) validates arrays directly, without
+artificial wrapper models. Construct a TypeAdapter with a custom codec to set
+its title, strictness and JSON input options. See Examples/Advanced.lean for the
+checked model array adapter and verified text round-trip. The standard parser
+accepts full Lean JSON; validateVerified explicitly switches to the compact,
+proved subset, without the standard parser's input options.
+
 ## JSON Schema generation
 
 Every `Model` automatically provides `T.jsonSchema : Lean.Json` and `T.jsonSchemaString : String`

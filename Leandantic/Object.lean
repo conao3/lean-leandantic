@@ -92,6 +92,18 @@ theorem passes_and_iff {c1 c2 : ModelCheck α} {a : α} :
   · rintro ⟨h1, h2⟩ p
     simp [and, h1 p, h2 p]
 
+private theorem passes_fold_iff (cs : List (ModelCheck α)) (acc : ModelCheck α) (a : α) :
+    (cs.foldl and acc).Passes a ↔ acc.Passes a ∧ ∀ c ∈ cs, c.Passes a := by
+  induction cs generalizing acc with
+  | nil => simp
+  | cons c cs ih => simp [List.foldl, ih, passes_and_iff, and_assoc]
+
+/-- All component checks must pass, independent of error location. -/
+theorem passes_all_iff (cs : List (ModelCheck α)) (a : α) :
+    (all cs).Passes a ↔ ∀ c ∈ cs, c.Passes a := by
+  rw [all, passes_fold_iff]
+  simp [Passes, empty]
+
 theorem passes_empty (a : α) : (empty : ModelCheck α).Passes a :=
   fun _ => rfl
 
@@ -240,6 +252,14 @@ def fieldD (key : String) (c : Codec β) (default : β) (get : σ → β) : ObjC
   schemaProps := [(key, JsonSchema.withDefault (c.encode default) c.jsonSchema)]
   requiredKeys := []
 
+/-- Validate the encoded default when its wire key is absent. This is used by
+the DSL, so a default cannot bypass nested runtime validation. -/
+def fieldDValidated (key : String) (c : Codec β) (default : β) (get : σ → β) : ObjCodec σ β :=
+  let base := fieldD key c default get
+  { base with
+    decode p l := c.decode (p.push (.key key)) ((l key).getD (c.encode default))
+    decodeStrict p l := c.decodeStrict (p.push (.key key)) ((l key).getD (c.encode default)) }
+
 /-- An optional field: absent or `null` both mean `none`. -/
 abbrev optField (key : String) (c : Codec β) (get : σ → Option β) : ObjCodec σ (Option β) :=
   fieldD key (Codec.option c) none get
@@ -304,6 +324,12 @@ theorem fieldD' (key : String) (c : Codec β) [Codec.Lawful c] (d : β) (get : �
   have hk : look key = some (c.encode (get s)) := hl _ (List.mem_singleton.mpr rfl)
   simp only [fieldD, hk, Codec.Lawful.roundTrip]
 
+theorem fieldDValidated' (key : String) (c : Codec β) [Codec.Lawful c] (d : β) (get : σ → β) :
+    RoundTrip (fieldDValidated key c d get) get := by
+  intro s p look hl
+  have hk : look key = some (c.encode (get s)) := hl _ (List.mem_singleton.mpr rfl)
+  simp only [fieldDValidated, hk, Option.getD_some, Codec.Lawful.roundTrip]
+
 theorem forbidExtra' {oc : ObjCodec σ α} {f : σ → α} (h : RoundTrip oc f) :
     RoundTrip oc.forbidExtra f := h
 
@@ -356,6 +382,12 @@ theorem fieldD' (key : String) (c : Codec β) [Codec.LawfulStrict c] (d : β) (g
   intro s p look hl
   have hk : look key = some (c.encode (get s)) := hl _ (List.mem_singleton.mpr rfl)
   simp only [fieldD, hk, Codec.LawfulStrict.roundTripStrict]
+
+theorem fieldDValidated' (key : String) (c : Codec β) [Codec.LawfulStrict c] (d : β) (get : σ → β) :
+    RoundTripStrict (fieldDValidated key c d get) get := by
+  intro s p look hl
+  have hk : look key = some (c.encode (get s)) := hl _ (List.mem_singleton.mpr rfl)
+  simp only [fieldDValidated, hk, Option.getD_some, Codec.LawfulStrict.roundTripStrict]
 
 theorem forbidExtra' {oc : ObjCodec σ α} {f : σ → α} (h : RoundTripStrict oc f) :
     RoundTripStrict oc.forbidExtra f := h
@@ -436,6 +468,12 @@ theorem fieldD' (key : String) (c : Codec β) (d : β) (get : σ → β) :
   have h : l key = l' key := hk key (List.mem_singleton.mpr rfl)
   simp only [fieldD, h]
 
+theorem fieldDValidated' (key : String) (c : Codec β) (d : β) (get : σ → β) :
+    Local (fieldDValidated key c d get) := by
+  intro p l l' hk
+  have h : l key = l' key := hk key (List.mem_singleton.mpr rfl)
+  simp only [fieldDValidated, h]
+
 theorem forbidExtra' {oc : ObjCodec σ α} (h : Local oc) : Local oc.forbidExtra := h
 
 theorem contramap' {oc : ObjCodec σ α} (f : σ' → σ) (h : Local oc) : Local (oc.contramap f) := h
@@ -465,6 +503,7 @@ macro "leandantic_roundtrip" : tactic => `(tactic| (
       | apply ObjCodec.RoundTrip.map'
       | apply ObjCodec.RoundTrip.field'
       | apply ObjCodec.RoundTrip.fieldD'
+      | apply ObjCodec.RoundTrip.fieldDValidated'
       | apply ObjCodec.RoundTrip.pure')
   · intro s; rfl))
 
@@ -477,6 +516,7 @@ macro "leandantic_roundtrip_strict" : tactic => `(tactic| (
       | apply ObjCodec.RoundTripStrict.map'
       | apply ObjCodec.RoundTripStrict.field'
       | apply ObjCodec.RoundTripStrict.fieldD'
+      | apply ObjCodec.RoundTripStrict.fieldDValidated'
       | apply ObjCodec.RoundTripStrict.pure')
   · intro s; rfl))
 
@@ -491,6 +531,7 @@ macro "leandantic_local" : tactic => `(tactic| (
     | apply ObjCodec.Local.map'
     | apply ObjCodec.Local.field'
     | apply ObjCodec.Local.fieldD'
+    | apply ObjCodec.Local.fieldDValidated'
     | apply ObjCodec.Local.pure')))
 
 end Leandantic

@@ -19,6 +19,12 @@ abbrev Valid (c : Codec α) [On c] : α → Prop := On.Valid (c := c)
 instance {c : Codec α} [On c] : On c.strict :=
   ⟨c.Valid, On.strict (c := c), On.strict (c := c)⟩
 
+instance {c : Codec α} [On c] {P : α → Prop} [DecidablePred P] {code : ErrorCode}
+    {msg : α → String} {schemaMod : Json → Json} : On (c.refine P code msg schemaMod) where
+  Valid a := c.Valid a.val
+  lax a h p := by simp only [refine, On.lax a.val h p, a.property, dite_true]
+  strict a h p := by simp only [refine, On.strict a.val h p, a.property, dite_true]
+
 theorem decodeList_on (c : Codec α) (vs : List α) (p : Path) (i : Nat)
     (h : ∀ a ∈ vs, ∀ q, c.decode q (c.encode a) = .ok a) :
     decodeList c p i (vs.map c.encode) = .ok vs := by
@@ -78,6 +84,12 @@ theorem fieldD' (key : String) (c : Codec α) [Codec.On c] (d : α) (g : σ → 
   intro p l hl
   have hk := hl _ (List.mem_singleton.mpr rfl)
   cases b <;> simp [fieldD, hk, Codec.On.lax _ h, Codec.On.strict _ h]
+
+theorem fieldDValidated' (key : String) (c : Codec α) [Codec.On c] (d : α) (g : σ → α) (s : σ)
+    (h : c.Valid (g s)) (b : Bool) : (fieldDValidated key c d g).At s (g s) b := by
+  intro p l hl
+  have hk := hl _ (List.mem_singleton.mpr rfl)
+  cases b <;> simp [fieldDValidated, hk, Codec.On.lax _ h, Codec.On.strict _ h]
 
 theorem map' (f : α → β) {oc : ObjCodec σ α} {s a b} (h : oc.At s a b) :
     (f <$> oc).At s (f a) b := by

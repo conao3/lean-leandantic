@@ -115,3 +115,29 @@ example : Codec.Lawful Codec.dateTime := inferInstance
 example : Codec.LawfulStrict Codec.uuid := inferInstance
 
 #print axioms Codec.decodeEntries_eq_impl
+
+#print axioms arrayAdapterRoundTrip
+#print axioms verifiedAdapterRoundTrip
+#print axioms TypeAdapter.validateJson_dumpJson_of_valid
+#print axioms ModelCheck.passes_all_iff
+
+/-- error: leandantic_model: duplicate option 'strict' -/
+#guard_msgs in
+leandantic_model DuplicateDslOption (strict := true, strict := false) where
+  a : Nat
+
+/-- error: leandantic_model: field 'schema' conflicts with a generated name; rename the Lean field and preserve the JSON key with 'as "schema"' -/
+#guard_msgs in
+leandantic_model ReservedDslField where
+  schema : String
+
+/-- error: leandantic_model: unknown field 'missing' in check location (declare it before the check) -/
+#guard_msgs in
+leandantic_model UnknownDslCheckLocation where
+  a : Nat
+  where "bad" at missing : (fun _ => True) => "bad"
+
+leandantic_model PreservedWireName where
+  schemaName as "schema" : String
+
+example : PreservedWireName.schema.keys = ["schema"] := rfl
