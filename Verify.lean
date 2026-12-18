@@ -63,9 +63,14 @@ theorem verify_order_lawful : LawfulModel Shop.Order := inferInstance
 theorem verify_account_lawful : LawfulModel Account := inferInstance
 theorem verify_strict_config_lawful : LawfulModel StrictConfig := inferInstance
 theorem verify_reservation_lawful : LawfulModel Reservation := inferInstance
+theorem verify_strict_envelope_lawful : LawfulModel StrictEnvelope := inferInstance
 #print axioms verify_account_lawful
 #print axioms verify_strict_config_lawful
 #print axioms verify_reservation_lawful
+#print axioms verify_strict_envelope_lawful
+#print axioms Leandantic.Model.decodeAtStrict_dumpJsonValue
+#print axioms StrictEnvelope.validate_dumpJsonValue
+#print axioms StrictEnvelope.validate_rejects_unknown
 #print axioms Account.keys_are_aliases
 #print axioms StrictConfig.validate_dumpJsonValue
 #print axioms StrictConfig.validate_rejects_unknown

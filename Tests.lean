@@ -327,6 +327,71 @@ def main : IO UInt32 := do
   check ref "schema: default extra := .ignore sets additionalProperties=true"
     (jEq (Account.jsonSchema.getObjVal? "additionalProperties") (.bool true))
 
+  IO.println "== strict propagation through nested Codec.model =="
+  check ref "lax leaf accepts coerced primitives outside strict context"
+    (match LaxLeaf.validateJson "{\"n\":\"5\",\"flag\":\"false\"}" with
+      | .ok l => l.n == 5 && l.flag == false
+      | .error _ => false)
+  check ref "strict outer rejects coerced primitives inside nested lax model at exact wire paths"
+    (match StrictEnvelope.validateJson "{\"item\":{\"n\":\"5\",\"flag\":\"false\"}}" with
+      | .error e =>
+        e.errors.toList.map (fun d => renderPath d.loc) == ["item.n", "item.flag"] &&
+        e.errors.toList.map (·.code.toString) == ["nat_type", "bool_type"]
+      | .ok _ => false)
+  check ref "strict outer accepts valid nested primitives and preserves inner extra := .ignore"
+    (match StrictEnvelope.validateJson "{\"item\":{\"n\":5,\"flag\":false,\"extra_ok\":123}}" with
+      | .ok env => env.item.n == 5 && env.item.flag == false && env.items.isEmpty && env.optItem.isNone
+      | .error _ => false)
+  check ref "strict outer propagates strictness through Codec.list (Codec.model ...)"
+    (match StrictEnvelope.validateJson
+        "{\"item\":{\"n\":1,\"flag\":true},\"items\":[{\"n\":2,\"flag\":false},{\"n\":\"3\",\"flag\":\"true\"}]}" with
+      | .error e =>
+        e.errors.toList.map (fun d => renderPath d.loc) == ["items[1].n", "items[1].flag"] &&
+        e.errors.toList.map (·.code.toString) == ["nat_type", "bool_type"]
+      | .ok _ => false)
+  check ref "strict outer propagates strictness through aliased Codec.option (Codec.model ...) and inner aliases"
+    (match StrictEnvelope.validateJson
+        "{\"item\":{\"n\":1,\"flag\":true},\"opt_item\":{\"item_count\":\"7\",\"is_enabled\":\"false\"}}" with
+      | .error e =>
+        e.errors.toList.map (fun d => renderPath d.loc) == ["opt_item.item_count", "opt_item.is_enabled"] &&
+        e.errors.toList.map (·.code.toString) == ["nat_type", "bool_type"]
+      | .ok _ => false)
+  check ref "strict outer preserves inner extra := .forbid on nested aliased model"
+    (match StrictEnvelope.validateJson
+        "{\"item\":{\"n\":1,\"flag\":true},\"opt_item\":{\"item_count\":7,\"is_enabled\":false,\"rogue\":1}}" with
+      | .error e =>
+        e.errors.toList.map (fun d => renderPath d.loc) == ["opt_item.rogue"] &&
+        e.errors.toList.map (·.code.toString) == ["extra_forbidden"]
+      | .ok _ => false)
+  check ref "strict outer accepts valid nested option and list models and round-trips"
+    (match StrictEnvelope.validateJson
+        "{\"item\":{\"n\":1,\"flag\":true},\"items\":[{\"n\":2,\"flag\":false}],\"opt_item\":{\"item_count\":7,\"is_enabled\":true}}" with
+      | .ok env =>
+        match StrictEnvelope.validate env.dumpJsonValue with
+        | .ok env' => env'.dumpJson == env.dumpJson
+        | .error _ => false
+      | .error _ => false)
+  check ref "strict nested Booking rejects coerced primitives, preserves extra := .forbid and where checks"
+    (let strictBooking := (Codec.model Booking).strict
+     let badCoerce := match Lean.Json.parse "{\"check_in\":\"10\",\"check_out\":15,\"guests\":2}" with
+       | .ok j => match (strictBooking.decode #[] j).toExcept "Booking" with
+         | .error e => e.errors.toList.map (fun d => renderPath d.loc) == ["check_in"] &&
+                       e.errors.toList.map (·.code.toString) == ["nat_type"]
+         | .ok _ => false
+       | .error _ => false
+     let badCheck := match Lean.Json.parse "{\"check_in\":15,\"check_out\":10,\"guests\":2}" with
+       | .ok j => match (strictBooking.decode #[] j).toExcept "Booking" with
+         | .error e => e.errors.toList.map (·.code.toString) == ["invalid_range"]
+         | .ok _ => false
+       | .error _ => false
+     let badExtra := match Lean.Json.parse "{\"check_in\":10,\"check_out\":15,\"guests\":2,\"x\":1}" with
+       | .ok j => match (strictBooking.decode #[] j).toExcept "Booking" with
+         | .error e => e.errors.toList.map (fun d => renderPath d.loc) == ["x"] &&
+                       e.errors.toList.map (·.code.toString) == ["extra_forbidden"]
+         | .ok _ => false
+       | .error _ => false
+     badCoerce && badCheck && badExtra)
+
   IO.println "== verified JSON string round-trip subset =="
   let samplePerson : Person :=
     { name := "Alice \"A\"\n\\tab\t1", age := ⟨29, by decide⟩, email := some "a@b.c", admin := true }
@@ -343,6 +408,35 @@ def main : IO UInt32 := do
     (match Person.validateJson printed with
       | .ok p => p.dumpJson == samplePerson.dumpJson
       | .error _ => false)
+  check ref "verified json: rejects leading-zero numbers (01, 00, object/array)"
+    ((VerifiedJson.parse "01").isNone &&
+     (VerifiedJson.parse "00").isNone &&
+     (VerifiedJson.parse "[01]").isNone &&
+     (VerifiedJson.parse "{\"x\":01}").isNone &&
+     match VerifiedJson.validateVerified (α := Person) "{\"name\":\"Ada\",\"age\":01}" with
+     | .error e => e.errors.toList.map (·.code.toString) == ["json_invalid"]
+     | .ok _ => false)
+  check ref "verified json: rejects raw control characters in string values"
+    ((VerifiedJson.parse "\"a\tb\"").isNone &&
+     (VerifiedJson.parse "\"a\nb\"").isNone &&
+     (VerifiedJson.parse "\"a\rb\"").isNone &&
+     (VerifiedJson.parse s!"\"a{Char.ofNat 0}b\"").isNone &&
+     match VerifiedJson.validateVerified (α := Person) "{\"name\":\"Ada\tLovelace\",\"age\":36}" with
+     | .error e => e.errors.toList.map (·.code.toString) == ["json_invalid"]
+     | .ok _ => false)
+  check ref "verified json: rejects raw control characters in object keys"
+    ((VerifiedJson.parse "{\"a\tb\":1}").isNone &&
+     (VerifiedJson.parse "{\"a\nb\":1}").isNone &&
+     (VerifiedJson.parse "{\"a\rb\":1}").isNone)
+  check ref "verified json: accepts valid 0, multi-digit nats, and escaped controls in keys/values"
+    ((match VerifiedJson.parse "0" with | some (.nat 0) => true | _ => false) &&
+     (match VerifiedJson.parse "10" with | some (.nat 10) => true | _ => false) &&
+     (match VerifiedJson.parse "{\"a\\tb\":0,\"c\\nd\":\"x\\ry\"}" with
+       | some (.obj [("a\tb", .nat 0), ("c\nd", .str "x\ry")]) => true
+       | _ => false) &&
+     match VerifiedJson.validateVerified (α := Person) "{\"name\":\"Ada\\tLovelace\",\"age\":20}" with
+     | .ok p => p.name == "Ada\tLovelace" && p.age.val == 20
+     | .error _ => false)
 
   let s ← ref.get
   IO.println s!"\n{s.passed} passed, {s.failed} failed"

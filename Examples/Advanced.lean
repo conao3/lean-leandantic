@@ -39,6 +39,22 @@ leandantic_model Reservation (extra := .forbid) where
   items                       : Codec.list (Codec.model Shop.Item)
   tags                        : Codec.list Codec.string := []
 
+/-- Lax leaf model (default coercion and `extra := .ignore`). -/
+leandantic_model LaxLeaf where
+  n    : Codec.nat
+  flag : Codec.bool
+
+/-- Lax aliased leaf model with `extra := .forbid`. -/
+leandantic_model LaxAliasedLeaf (extra := .forbid) where
+  count   as "item_count" : Codec.nat
+  enabled as "is_enabled" : Codec.bool
+
+/-- Strict outer model nesting lax models directly, in lists, and in aliased options. -/
+leandantic_model StrictEnvelope (strict := true, extra := .forbid) where
+  item                  : Codec.model LaxLeaf
+  items                 : Codec.list (Codec.model LaxLeaf) := []
+  optItem as "opt_item" : Codec.option (Codec.model LaxAliasedLeaf) := none
+
 /-! ## Proved theorems for the advanced models -/
 
 theorem Account.keys_are_aliases (a : Account) :

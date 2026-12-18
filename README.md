@@ -192,13 +192,19 @@ and `Quot.sound` — see `Verify.lean`):
    - For the standard `Lean.Json` path, `Model.validateJsonWith_dumpJson_of` proves the exact
      bridge under explicit hypotheses `lim.scan (dumpJson a) = none` and
      `Json.parse (dumpJson a) = .ok (dumpJsonValue a)`.
-   - For an **axiom-free, end-to-end string-level proof**, `Leandantic.VerifiedJson` provides a
+   - For an end-to-end string-level proof with **no new axioms** (only Lean's standard axioms
+     `propext`, `Classical.choice`, and `Quot.sound`), `Leandantic.VerifiedJson` provides a
      total printer (`VerifiedJson.print`) and total parser (`VerifiedJson.parse` /
      `VerifiedJson.validateVerified`) over the `VJson` subset (`null`, `Bool`, `Nat`, strings over
      printable ASCII `0x20..0x7E` plus `\n`, `\r`, `\t` with JSON escaping, arrays, and objects):
      - `VerifiedJson.parse_print : v.Supported → parse (print v) = some v`
      - `VerifiedJson.validateVerified_of_dumpJsonValue : v.Supported → v.toJson = dumpJsonValue a → validateVerified (print v) = .ok a`
      - Instantiated end-to-end on `Person` in `Examples/Advanced.lean` (`Person.validateVerified_roundtrip`).
+     - Distinction between supported printer subset and parser guarantees: the round-trip theorem
+       covers every `VJson` satisfying `v.Supported`; the parser itself rejects malformed JSON such
+       as leading-zero numbers (`01`, `{"x":01}`) and unescaped control characters (`< 0x20`) in
+       both string values and object keys, while remaining restricted to compact JSON over the
+       `VJson` fragment.
 
 ## What's in the box
 
@@ -210,7 +216,7 @@ and `Quot.sound` — see `Verify.lean`):
 | `field`, `fieldD`, `optField`, `ObjCodec.forbidExtra`, `ModelCheck`, `ObjCodec.withCheck` | object schemas, extra policies, and reusable cross-field checks |
 | `leandantic_model` | one-declaration DSL with aliases, `strict`, `extra`, `where` checks, and compile-time key collision checking |
 | `JsonSchema`, `Model.jsonSchema`, `Model.jsonSchemaString` | Draft 2020-12 JSON Schema generation from model declarations |
-| `VerifiedJson` | total, axiom-free string printer/parser and round-trip theorems for the supported JSON subset |
+| `VerifiedJson` | total string printer/parser and round-trip theorems (no new axioms) for the supported JSON subset |
 | `JsonLimits`, `validateJsonWith`, `Validated` | pre-parse input limits and error-accumulating applicative |
 
 See `Examples/User.lean`, `Examples/Team.lean`, `Examples/DSL.lean`, and `Examples/Advanced.lean`.
@@ -221,7 +227,7 @@ Lean 4 `v4.35.0`, no dependencies beyond Lean core (`Lean.Json`).
 
 ```sh
 lake build                      # library, examples, demo
-lake test                       # executable test suite (94 checks)
+lake test                       # executable test suite (106 checks)
 lake exe leandantic-demo        # runnable demo
 lake env lean Verify.lean       # axiom audit and compile-time alias collision check
 lake env lean ReadmeDemo.lean   # verify README example block
@@ -232,7 +238,8 @@ lake env lean ReadmeDemo.lean   # verify README example block
 - `Model.validateJson (Model.dumpJson a)` uses Lean's `partial` `Lean.Json.parse` and
   `Lean.Json.compress`; its theorem (`Model.validateJsonWith_dumpJson_of`) explicitly states the
   parser and limit hypotheses rather than adding an axiom.
-- `Leandantic.VerifiedJson` proves an unconditional string round-trip without axioms, restricted
+- `Leandantic.VerifiedJson` proves an unconditional string round-trip with no new axioms
+  (only Lean's standard axioms `propext`, `Classical.choice`, and `Quot.sound`), restricted
   to `VJson` values with `SafeString` keys/strings (printable ASCII plus `\n`, `\r`, `\t`),
   non-negative integers, booleans, `null`, arrays, and objects (non-ASCII Unicode, negative/floating
   numbers, and arbitrary whitespace are handled by `Lean.Json.parse` at runtime).
