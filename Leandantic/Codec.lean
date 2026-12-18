@@ -68,6 +68,14 @@ instance : Lawful string := ⟨fun _ _ => rfl⟩
 instance : LawfulStrict string := ⟨fun _ _ => rfl⟩
 instance : NonNull string := ⟨fun _ h => Json.noConfusion h⟩
 
+/-- Maximum digits accepted when coercing a quoted integer. A constant-time
+UTF-8 length bound runs before Lean builds the arbitrary-size integer. -/
+def maxCoercionDigits : Nat := 4096
+
+/-- Byte-length check; the integer parser then requires ASCII digits. -/
+def canCoerceInteger (s : String) (signed : Bool := false) : Bool :=
+  s.utf8ByteSize ≤ maxCoercionDigits + if signed && s.startsWith "-" then 1 else 0
+
 /-- Natural number, *lax* like Pydantic: accepts `24`, `24.0` and `"24"`.
 In strict mode (`Codec.nat.strict` / `Codec.strictNat`), only non-negative
 integer JSON numbers with zero decimal exponent are accepted. -/
@@ -85,10 +93,13 @@ def nat : Codec Nat where
       else if m % 10 ^ (e + 1) = 0 then .ok (m / 10 ^ (e + 1))
       else .fail p .natType "Input should be a valid natural number, got a fractional number" j
     | .num _ => .fail p .natType "Input should be a valid natural number, got a negative number" j
-    | .str s => match s.toNat? with
-      | some m => .ok m
-      | none => .fail p .natParsing
-          "Input should be a valid natural number, unable to parse string as a natural number" j
+    | .str s =>
+      if !canCoerceInteger s then
+        .fail p .natParsing s!"Quoted natural number exceeds {maxCoercionDigits} digits"
+      else match s.toNat? with
+        | some m => .ok m
+        | none => .fail p .natParsing
+            "Input should be a valid natural number, unable to parse string as a natural number" j
     | j => .fail p .natType "Input should be a valid natural number" j
   decodeStrict p j := match j with
     | .num ⟨.ofNat m, 0⟩ => .ok m

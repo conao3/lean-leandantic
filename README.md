@@ -1,78 +1,75 @@
 # Leandantic
 
-**Pydantic-style data validation for Lean 4, where the validation rules are theorems.**
+Validate JSON into Lean 4 data types that carry proofs of their constraints.
+One declaration defines the type, the validator, the encoder, and its JSON Schema.
 
-Declare a model once: names, aliases, codecs, constraints, defaults, strict/extra policies,
-and cross-field checks — each written once.
+## Quickstart
 
+<!-- example:quickstart -->
 ```lean
 import Leandantic
 open Leandantic
 
-leandantic_model User where
-  name  : Codec.string
-  age   : Codec.nat.atLeast 18        -- constraint lives in the type
-  admin : Codec.bool := false         -- default
+leandantic_model User (derive := true) where
+  name : String
+  age : Codec.nat.atLeast 18
+  admin : Bool := false
 
-leandantic_model Team where
-  name    : Codec.string.minLength 1
-  members : Codec.list (Codec.model User)   -- nested models, lists
+#eval User.validateJson "{\"name\":\"Ada\",\"age\":36}"
+-- Except.ok { name := "Ada", age := 36, admin := false }
 
-leandantic_model Booking (strict := true, extra := .forbid) where
-  checkIn  as "check_in"  : Codec.nat
-  checkOut as "check_out" : Codec.nat
-  guests                  : Codec.nat.atLeast 1
-  where "invalid_range" : (fun b => b.checkIn < b.checkOut) =>
-    "check_out must be after check_in"
-
-#eval (User.validateJson "{\"name\": \"Alice\", \"age\": \"24\", \"role\": \"x\"}").map User.dumpJson
--- ok: {"admin":false,"age":24,"name":"Alice"}
-
-#eval IO.println (User.validateJson "{\"name\": 42, \"age\": 17}" |>.map User.dumpJson)
--- 2 validation errors for User (name: string_type, age: greater_than_equal)
-
-#eval Booking.validateJson "{\"check_in\": 10, \"check_out\": 15, \"guests\": 2}" |>.map Booking.dumpJson
--- ok: {"check_in":10,"check_out":15,"guests":2}
-
-#eval Booking.jsonSchemaString
-
--- Proofs, not runtime hopes:
 example (u : User) : 18 ≤ u.age.val := u.age.property
-example (u : User) : User.validate u.dumpJsonValue = .ok u := User.validate_dumpJsonValue u
-example (t : Team) : ∀ m ∈ t.members, 18 ≤ m.age.val := fun m _ => m.age.property
-example (b : Booking) (h : b.checkIn < b.checkOut) :
-    Booking.validate b.dumpJsonValue = .ok b := by
-  apply Booking.validate_dumpJsonValue_of_valid b
-  intro p
-  simp [Booking.checks, ModelCheck.all, ModelCheck.and, ModelCheck.ofPred, ModelCheck.empty, h]
+example (u : User) : User.validate u.dumpJsonValue = .ok u :=
+  User.validate_dumpJsonValue u
 ```
 
-`leandantic_model` generates the `structure`, its `ObjCodec` schema, the `Model` and
-(when there are no unrefined runtime cross-field checks) *proved* `LawfulModel` instances,
-`T.validate` / `T.validateJson` / `T.validateJsonWith` / `T.dumpJsonValue` / `T.dumpJson` /
-`T.jsonSchema` / `T.jsonSchemaString`, and the model's theorems. Each field line is
-`name [as "wire_key"] : codec [:= default]`; the field type is read off the codec or given by shorthand, and
-type-checked literals can also initialize a refined field (for example, `count : Codec.nat.atLeast 1 := 1`). Bounds compose in either order: `(Codec.nat.atLeast 1).atMost 65535` and `(Codec.string.maxLength 30).minLength 1` preserve both bounds, in the schema and as nested subtype proofs. Other constraints are `Subtype`s (`u.age.property : 18 ≤ u.age.val`). It works inside namespaces.
-This block is compiled as `ReadmeDemo.lean` (`lake env lean ReadmeDemo.lean`); more in
-`Examples/DSL.lean` and `Examples/Advanced.lean`.
+`User.validateJson` returns a structured error when input is invalid. On success,
+the age bound is a Lean theorem you can use directly, not a check you have to run again.
 
-## Aliases, strict mode, extra fields, and cross-field validation
+## Use a local checkout from Lake
+
+Place the checkout beside the consumer project as `../lean-leandantic`. Use the
+same `lean-toolchain` file in both projects (Lean 4.35.0). In the consumer's
+`lakefile.toml`:
+
+<!-- example:local-dependency -->
+```toml
+name = "consumer"
+defaultTargets = ["Consumer"]
+
+[[require]]
+name = "leandantic"
+path = "../lean-leandantic"
+
+[[lean_lib]]
+name = "Consumer"
+```
+
+Save this as `Consumer.lean`:
+
+<!-- example:local-consumer -->
+```lean
+import Leandantic
+open Leandantic
+
+leandantic_model Customer where
+  id : Nat
+  name : Codec.string.minLength 1
+
+abbrev customers := TypeAdapter.ofType (List Customer)
+
+example (xs : List Customer) : customers.validate (customers.dumpJsonValue xs) = .ok xs :=
+  customers.validate_dumpJsonValue xs
+
+#eval (customers.validateJson "[{\"id\":1,\"name\":\"Ada\"}]").map customers.dumpJson
+```
+
+Run `lake build` from the consumer project. Importing `Leandantic` does not
+import the upstream demo, examples, or tests. No package publication is assumed.
+
+## Model declarations
 
 ### Types, wire formats and dictionaries
-
-```lean
-leandantic_model Window (derive := true) where
-  a : Nat
-  b : Nat
-  where "window_order" : (fun w => w.a < w.b) => "a must be less than b"
-
-leandantic_model Timetable (strict := true) where
-  windows : StringMap Window
-  tags : List (Option String) := []
-
-#eval Window.validateJson "{\"a\":1,\"b\":2}"
-#eval (Timetable.validateJson "{\"windows\":{\"朝\":{\"a\":8,\"b\":9}}}").map Timetable.dumpJson
-```
 
 The shorthand takes Lean types with a `DefaultCodec` instance: `String`, `Bool`,
 `Nat`, `Int`, `Lean.JsonNumber`, existing models, and recursive `List`, `Option`
@@ -156,7 +153,8 @@ array or dictionary. Without at, the path points to the model itself.
 
 TypeAdapter.ofType (List (Option Nat)) validates arrays directly, without
 artificial wrapper models. Construct a TypeAdapter with a custom codec to set
-its title, strictness and JSON input options. See Examples/Advanced.lean for the
+its title, strictness and JSON input options. When the codec is lawful in both
+modes, use `adapter.validate_dumpJsonValue value` directly. See Examples/Advanced.lean for the
 checked model array adapter and verified text round-trip. The standard parser
 accepts full Lean JSON; validateVerified explicitly switches to the compact,
 proved subset, without the standard parser's input options.
@@ -177,37 +175,16 @@ Lean `Codec.refine` predicates (beyond the built-in bounds), runtime cross-field
 `ModelCheck` predicates, and default-mode string-to-nat / string-to-bool coercions are not
 expressible as standard JSON Schema keywords; Leandantic remains the source of truth at validation time.
 
-## Low-level API (what the DSL expands to)
+## Low-level API
 
-The combinators remain available for hand-written models:
-
-```lean
-import Leandantic
-open Leandantic
-
-structure User where
-  name   : String
-  age    : Nat
-  age_ge : 18 ≤ age          -- the constraint is part of the type
-  admin  : Bool
-
-def User.schema : ObjCodec User User :=
-  (fun name (age : {n : Nat // 18 ≤ n}) admin =>
-      { name, age := age.val, age_ge := age.property, admin : User })
-    <$> field  "name"  Codec.string              (·.name)
-    <*> field  "age"   (Codec.nat.atLeast 18)    (fun u => ⟨u.age, u.age_ge⟩)
-    <*> fieldD "admin" Codec.bool false          (·.admin)
-
-instance : Model User := ⟨"User", User.schema⟩
-instance : LawfulModel User := by leandantic_lawful User.schema   -- proved, not trusted
-derive_leandantic User   -- User.validate, User.validateJson, u.dumpJsonValue, u.dumpJson, User.jsonSchema
-```
+Use Model, ObjCodec, field, fieldD, and derive_leandantic for hand-written
+types, custom mappings, and explicit proofs. Examples/User.lean is a compiled
+low-level model; Examples/Advanced.lean includes checked nested models and
+both forms of adapter round-trip proof.
 
 ## Every error, with a path and a code
 
-```lean
-User.validateJson "{\"name\": 42, \"age\": 17, \"admin\": \"yes\"}"
-```
+For example, invalid name, age, and admin fields are reported together:
 
 ```
 3 validation errors for User
@@ -231,7 +208,11 @@ Before parsing, JSON text is limited to 8 MiB of UTF-8, depth 128, 4,096 mantiss
 digits per number (both integer and fractional parts), and exponent magnitude 400
 by default. Override these with T.validateJsonWith and a JsonLimits record. The
 guard walks the string without building a list of characters. Quoted content
-doesn't count toward the numeric or nesting limits.
+doesn't count toward the numeric or nesting limits. Built-in lax Nat and Int
+coercions separately cap quoted integers at 4,096 digits (excluding the Int
+minus sign); the bound applies even when passing an already-parsed JSON value.
+It does not limit direct numeric Json values. Use strict mode to reject all
+quoted integers.
 
 By default Lean keeps the last occurrence of a repeated object key. To reject
 duplicates, use T.validateJsonWithOptions { rejectDuplicateKeys := true }.
@@ -292,11 +273,16 @@ See `Examples/User.lean`, `Examples/Team.lean`, `Examples/DSL.lean`, and `Exampl
 
 ## Build and test
 
-Lean 4 `v4.35.0`, no dependencies beyond Lean core (`Lean.Json`).
+Lean 4.35.0; no package dependencies. Run `bash scripts/check.sh` locally
+(Bash and Python 3 are only needed for this developer gate). The GitHub Actions
+workflow runs the same command. The gate fails on build/test errors, proof
+dependencies outside Lean's standard axioms, or README example drift.
+
+Individual commands:
 
 ```sh
 lake build                      # library, examples, demo
-lake test                       # executable test suite (132 checks, including the original 106)
+lake test                       # executable test suite
 lake exe leandantic-demo        # runnable demo
 lake env lean Verify.lean       # axiom audit and compile-time alias collision check
 lake env lean ReadmeDemo.lean   # verify README example block
@@ -320,6 +306,6 @@ lake env lean ReadmeDemo.lean   # verify README example block
 - Unknown-key theorems assume a well-formed object map (`kvs.WF`), which `Json.parse` produces.
 - Dumped objects use `Lean.Json`'s key order (sorted), not field declaration order.
 - Models are declared with `leandantic_model` or hand-written combinators + `derive_leandantic`;
-  there is no `deriving` handler.
+  the DSL's opt-in Repr and BEq are ordinary Lean instances.
 
 Inspired by [clojure-clantic](https://github.com/conao3/clojure-clantic) and Pydantic.

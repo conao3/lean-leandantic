@@ -10,9 +10,12 @@ with a nonzero stored decimal exponent is not an integer token in this codec. -/
 def int : Codec Int where
   decode p j := match j with
     | .num ⟨n, 0⟩ => .ok n
-    | .str s => match s.toInt? with
-      | some n => .ok n
-      | none => .fail p (.custom "int_parsing") "Expected a signed integer" j
+    | .str s =>
+      if !canCoerceInteger s true then
+        .fail p (.custom "int_parsing") s!"Quoted signed integer exceeds {maxCoercionDigits} digits"
+      else match s.toInt? with
+        | some n => .ok n
+        | none => .fail p (.custom "int_parsing") "Expected a signed integer" j
     | _ => .fail p (.custom "int_type") "Expected a signed integer" j
   decodeStrict p j := match j with
     | .num ⟨n, 0⟩ => .ok n

@@ -1,0 +1,170 @@
+import Tests.Support
+
+open Leandantic
+
+namespace Tests.Basics
+
+def run (ref : IO.Ref Stats) : IO Unit := do
+  IO.println "== success =="
+  let r := User.validateJson "{\"name\": \"Alice\", \"age\": \"24\", \"role\": \"owner\"}"
+  IO.println s!"  {showResult r}"
+  match okUser r with
+  | some u =>
+    check ref "name is Alice" (u.name == "Alice")
+    check ref "age \"24\" coerced to 24" (u.age == 24)
+    check ref "admin defaults to false" (u.admin == false)
+    check ref "unknown key `role` stripped on dump" (u.dumpJson == "{\"admin\":false,\"age\":24,\"name\":\"Alice\"}")
+      u.dumpJson
+    IO.println s!"  dumpJson: {u.dumpJson}"
+  | none => check ref "valid user accepted" false (showResult r)
+  let r2 := User.validateJson "{\"name\":\"Bob\",\"age\":30,\"admin\":true}"
+  check ref "numeric age and explicit admin" ((okUser r2).map (fun u => (u.age, u.admin)) == some (30, true))
+  let r3 := User.validateJson "{\"name\":\"Eve\",\"age\":18.0,\"admin\":\"true\"}"
+  check ref "boundary 18, number 18.0, string \"true\"" ((okUser r3).map (fun u => (u.age, u.admin)) == some (18, true))
+    (showResult r3)
+
+  IO.println "== multiple errors (aggregated) =="
+  let e1 := User.validateJson "{\"name\": 42, \"age\": 17, \"admin\": \"yes\"}"
+  IO.println s!"  {showResult e1}"
+  check ref "three errors, all reported" (codesOf e1 == ["string_type", "greater_than_equal", "bool_parsing"])
+    (toString (codesOf e1))
+  check ref "error paths" (locsOf e1 == ["name", "age", "admin"]) (toString (locsOf e1))
+  let e2 := User.validateJson "{}"
+  check ref "missing name and age (admin has a default)" (codesOf e2 == ["missing", "missing"] &&
+    locsOf e2 == ["name", "age"]) (showResult e2)
+  match errOf e1 with
+  | some e =>
+    let js := (e.toJson (withInput := true)).compress
+    IO.println s!"  errors as JSON: {js}"
+    check ref "structured error JSON (input opt-in)" (js.startsWith "[{\"code\":\"string_type\",\"input\":42,\"loc\":[\"name\"]") js
+  | none => check ref "errors produced" false
+
+  IO.println "== invalid inputs =="
+  check ref "not JSON -> json_invalid" (codesOf (User.validateJson "{name: Alice") == ["json_invalid"])
+  check ref "array -> model_type" (codesOf (User.validateJson "[1, 2]") == ["model_type"])
+  check ref "null -> model_type" (codesOf (User.validateJson "null") == ["model_type"])
+  check ref "age \"abc\" -> nat_parsing" (codesOf (User.validateJson "{\"name\":\"A\",\"age\":\"abc\"}") == ["nat_parsing"])
+  check ref "age \"17\" -> greater_than_equal" (codesOf (User.validateJson "{\"name\":\"A\",\"age\":\"17\"}") == ["greater_than_equal"])
+  check ref "age -5 -> nat_type" (codesOf (User.validateJson "{\"name\":\"A\",\"age\":-5}") == ["nat_type"])
+  check ref "age 24.5 -> nat_type" (codesOf (User.validateJson "{\"name\":\"A\",\"age\":24.5}") == ["nat_type"])
+  check ref "age true -> nat_type" (codesOf (User.validateJson "{\"name\":\"A\",\"age\":true}") == ["nat_type"])
+  check ref "admin 1 -> bool_type" (codesOf (User.validateJson "{\"name\":\"A\",\"age\":20,\"admin\":1}") == ["bool_type"])
+
+  IO.println "== round trips =="
+  let users : List User := [
+    { name := "Alice", age := 24, age_ge := by decide, admin := false },
+    { name := "Bob \"the builder\" é", age := 18, age_ge := by decide, admin := true },
+    { name := "", age := 1000000, age_ge := by decide, admin := false }]
+  for u in users do
+    check ref s!"Json value round trip {u}" (okUser (User.validate u.dumpJsonValue) == some u)
+    check ref s!"string round trip {u.dumpJson}" (okUser (User.validateJson u.dumpJson) == some u)
+    -- also through the pretty printer
+    check ref s!"pretty string round trip" (okUser (User.validateJson u.dumpJsonValue.pretty) == some u)
+  -- validate -> dump -> validate is stable for messy input
+  match User.validateJson "{\"age\":\"40\",\"name\":\"Zed\",\"x\":[1,2,3]}" with
+  | .ok u => check ref "messy input -> dump -> validate gives the same user" (okUser (User.validateJson u.dumpJson) == some u)
+  | .error e => check ref "messy input accepted" false (toString e)
+
+  IO.println "== nested model (Team) =="
+  let good := "{\"name\":\"core\",\"members\":[{\"name\":\"Alice\",\"age\":\"24\"},{\"name\":\"Bob\",\"age\":30,\"admin\":true}],\"tags\":[\"lean\"]}"
+  match Team.validateJson good with
+  | .ok team =>
+    check ref "team with two members" (team.members.length == 2 && team.description == none)
+    IO.println s!"  dumpJson: {team.dumpJson}"
+    check ref "team string round trip" ((match Team.validateJson team.dumpJson with
+      | .ok t2 => t2 == team | .error _ => false))
+    check ref "team Json value round trip" ((match Team.validate team.dumpJsonValue with
+      | .ok t2 => t2 == team | .error _ => false))
+  | .error e => check ref "valid team accepted" false (toString e)
+  let bad := "{\"name\":\"\",\"members\":[{\"name\":\"Alice\",\"age\":24},{\"name\":7,\"age\":\"12\"},3],\"tags\":[\"ok\",false],\"description\":5}"
+  let rb := Team.validateJson bad
+  IO.println s!"  {showResult (rb.map (fun _ => "team"))}"
+  check ref "nested error codes" (codesOf rb == ["string_too_short", "string_type", "greater_than_equal",
+      "model_type", "string_type", "string_type"]) (toString (codesOf rb))
+  check ref "nested error paths" (locsOf rb == ["name", "members[1].name", "members[1].age", "members[2]",
+      "tags[1]", "description"]) (toString (locsOf rb))
+  check ref "description null is none" ((match Team.validateJson "{\"name\":\"x\",\"members\":[],\"description\":null}" with
+      | .ok tm => tm.description == none | .error _ => false))
+
+  IO.println "== leandantic_model DSL (Person, Shop.Item, Shop.Order) =="
+  match Person.validateJson "{\"name\":\"Ann\",\"age\":\"30\",\"extra\":1}" with
+  | .ok p =>
+    check ref "dsl: valid person, age coerced" (p.name == "Ann" && p.age.val == 30)
+    check ref "dsl: omitted admin -> false, email -> none" (p.admin == false && p.email == none)
+    check ref "dsl: dump strips unknown key" (p.dumpJson == "{\"admin\":false,\"age\":30,\"email\":null,\"name\":\"Ann\"}") p.dumpJson
+    check ref "dsl: string round trip" ((match Person.validateJson p.dumpJson with
+      | .ok q => q.dumpJson == p.dumpJson | .error _ => false))
+  | .error e => check ref "dsl: valid person accepted" false (toString e)
+  let pe := Person.validateJson "{\"name\":1,\"age\":\"17\",\"email\":true,\"admin\":\"x\"}"
+  check ref "dsl: four errors collected" (codesOf pe == ["string_type", "greater_than_equal", "string_type", "bool_parsing"])
+    (toString (codesOf pe))
+  check ref "dsl: error paths" (locsOf pe == ["name", "age", "email", "admin"]) (toString (locsOf pe))
+  let pm := Person.validateJson "{}"
+  check ref "dsl: only required fields missing" (codesOf pm == ["missing", "missing"] && locsOf pm == ["name", "age"])
+    (showResult (pm.map (fun _ => "person")))
+  check ref "dsl: error title is model name" ((errOf pm).map (·.title) == some "Person")
+  check ref "dsl: direct construction with defaults round trips"
+    ((match Person.validate Person.sample.dumpJsonValue with
+      | .ok q => q.dumpJson == Person.sample.dumpJson | .error _ => false))
+  let good := "{\"id\":7,\"buyer\":{\"name\":\"Bo\",\"age\":40},\"items\":[{\"sku\":\"A1\",\"qty\":\"3\"},{\"sku\":\"B2\",\"qty\":100,\"tags\":[\"x\"]}]}"
+  match Shop.Order.validateJson good with
+  | .ok o =>
+    check ref "dsl: namespaced nested order" (o.id == 7 && o.buyer.age.val == 40 && o.items.length == 2 && o.note == none)
+    check ref "dsl: nested defaults" (o.items.map (·.tags) == [[], ["x"]] && o.buyer.admin == false)
+    IO.println s!"  dumpJson: {o.dumpJson}"
+    check ref "dsl: order string round trip" ((match Shop.Order.validateJson o.dumpJson with
+      | .ok o2 => o2.dumpJson == o.dumpJson | .error _ => false))
+    check ref "dsl: order Json value round trip" ((match Shop.Order.validate o.dumpJsonValue with
+      | .ok o2 => o2.dumpJson == o.dumpJson | .error _ => false))
+  | .error e => check ref "dsl: valid order accepted" false (toString e)
+  let bad := "{\"id\":\"x\",\"buyer\":{\"name\":\"B\",\"age\":3},\"items\":[{\"sku\":\"\",\"qty\":500},{\"qty\":1},4],\"note\":2}"
+  let ob := Shop.Order.validateJson bad
+  IO.println s!"  {showResult (ob.map (fun _ => "order"))}"
+  check ref "dsl: nested error paths" (locsOf ob == ["id", "buyer.age", "items[0].sku", "items[0].qty",
+      "items[1].sku", "items[2]", "note"]) (toString (locsOf ob))
+  check ref "dsl: nested error codes" ((codesOf ob).take 3 == ["nat_parsing", "greater_than_equal", "string_too_short"] &&
+      (codesOf ob).drop 4 == ["missing", "model_type", "string_type"]) (toString (codesOf ob))
+  check ref "dsl: order title" ((errOf ob).map (·.title) == some "Order")
+
+  IO.println "== input protection: inputs are opt-in =="
+  match errOf e1 with
+  | some e =>
+    let s := toString e
+    check ref "default report hides inputs" ((s.splitOn "input=").length == 1) s
+    check ref "render (withInput := true) shows inputs"
+      (((e.render (withInput := true)).splitOn "input=42").length == 2)
+    let dj := e.toJson.compress
+    check ref "default toJson hides inputs" ((dj.splitOn "\"input\"").length == 1) dj
+    check ref "default toJson keeps loc/code/msg"
+      (dj.startsWith "[{\"code\":\"string_type\",\"loc\":[\"name\"],\"msg\":") dj
+  | none => check ref "errors produced" false
+  let sec := User.validateJson "{\"name\": \"hunter2-secret\", \"age\": oops"
+  check ref "syntax error: json_invalid at root, raw input not echoed"
+    (codesOf sec == ["json_invalid"] && locsOf sec == ["<root>"] && (match errOf sec with
+      | some e => ((toString e).splitOn "hunter2").length == 1 &&
+          ((e.toJson (withInput := true)).compress.splitOn "hunter2").length == 1
+      | none => false)) (showResult (sec.map (fun _ => "user")))
+
+  IO.println "== input protection: limits before Json.parse =="
+  let deep (n : Nat) : String := "{\"name\":\"A\",\"age\":20,\"x\":" ++
+    String.join (List.replicate n "[") ++ String.join (List.replicate n "]") ++ "}"
+  check ref "nesting depth 100 accepted" (okUser (User.validateJson (deep 100))).isSome
+  let dd := User.validateJson (deep 100000)
+  check ref "nesting depth 100000 -> json_too_deep at root" (codesOf dd == ["json_too_deep"] && locsOf dd == ["<root>"])
+    (showResult (dd.map (fun _ => "user")))
+  check ref "exponent 1e999999999 -> json_exponent_too_large"
+    (codesOf (User.validateJson "{\"name\":\"A\",\"age\":1e999999999}") == ["json_exponent_too_large"])
+  check ref "exponent 1E-999999999 -> json_exponent_too_large"
+    (codesOf (User.validateJson "{\"name\":\"A\",\"age\":1E-999999999}") == ["json_exponent_too_large"])
+  check ref "ordinary scientific notation 2.4e1, 1E+2, 5e-0 still works"
+    ((okUser (User.validateJson "{\"name\":\"A\",\"age\":2.4e1}")).map (·.age) == some 24 &&
+     (okUser (User.validateJson "{\"name\":\"A\",\"age\":1E+2}")).map (·.age) == some 100 &&
+     (okUser (User.validateJson "{\"name\":\"A\",\"age\":20e-0,\"admin\":false}")).map (·.age) == some 20)
+  check ref "brackets, 1e9999999 and escaped quotes inside strings are not counted"
+    ((okUser (User.validateJson "{\"name\":\"a\\\"1e9999999 [[[[{{\\\\\",\"age\":20}")).map (·.name) ==
+      some "a\"1e9999999 [[[[{{\\")
+  check ref "custom limits via validateJsonWith"
+    (codesOf (User.validateJsonWith { maxDepth := 2 } "{\"name\":\"A\",\"age\":20,\"x\":[[1]]}") == ["json_too_deep"] &&
+     codesOf (User.validateJsonWith { maxExponent := 1 } "{\"name\":\"A\",\"age\":2e2}") == ["json_exponent_too_large"])
+
+end Tests.Basics

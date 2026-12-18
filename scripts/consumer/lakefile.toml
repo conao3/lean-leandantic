@@ -1,0 +1,9 @@
+name = "consumer"
+defaultTargets = ["Consumer"]
+
+[[require]]
+name = "leandantic"
+path = "../lean-leandantic"
+
+[[lean_lib]]
+name = "Consumer"

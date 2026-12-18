@@ -55,22 +55,24 @@ instance [DefaultCodec α] : DefaultCodec (Option α) := ⟨Codec.option Default
 instance [DefaultCodec α] : DefaultCodec (StringMap α) := ⟨Codec.stringMap DefaultCodec.codec⟩
 instance (priority := low) [Model α] : DefaultCodec α := ⟨Codec.model α⟩
 
+/-- Normalize the dictionaries chosen for type shorthand to expose the codec
+combinators to typeclass search, including inside collections. -/
+def materializeDefaultCodec (type : Expr) : MetaM Expr := do
+  let h ← synthInstance (← mkAppM ``DefaultCodec #[type])
+  let projected := mkApp2 (mkConst ``DefaultCodec.codec) type h
+  Meta.transform projected (pre := fun term => do
+    if term.isAppOfArity ``DefaultCodec.codec 2 then
+      let dict ← whnf term.appArg!
+      if dict.isAppOfArity ``DefaultCodec.mk 2 then return .visit dict.appArg!
+    return .continue)
+
 syntax (name := asCodecStx) "as_codec% " term:max : term
 @[term_elab asCodecStx] def elabAsCodec : TermElab := fun stx _ => do
   let e ← elabTerm stx[1] none
   synthesizeSyntheticMVarsNoPostponing
   let ty ← whnf (← instantiateMVars (← inferType e))
   if ty.isAppOfArity ``Codec 1 then return e
-  if ty.isSort then
-    let h ← synthInstance (← mkAppM ``DefaultCodec #[e])
-    -- Materialize each chosen codec, rather than asking instance search to
-    -- unfold projections through nested DefaultCodec dictionaries later.
-    let projected := mkApp2 (mkConst ``DefaultCodec.codec) e h
-    return ← Meta.transform projected (pre := fun term => do
-      if term.isAppOfArity ``DefaultCodec.codec 2 then
-        let dict ← whnf term.appArg!
-        if dict.isAppOfArity ``DefaultCodec.mk 2 then return .visit dict.appArg!
-      return .continue)
+  if ty.isSort then return ← materializeDefaultCodec e
   throwErrorAt stx[1] "expected a Codec or a type with a DefaultCodec instance"
 
 /-- Elaborate an ordinary default first. For a refinement, recursively build the

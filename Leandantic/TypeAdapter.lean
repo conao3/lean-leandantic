@@ -14,9 +14,23 @@ structure TypeAdapter (α : Type) where
 
 namespace TypeAdapter
 
-/-- Use the same type-to-codec mapping as the model DSL. -/
-abbrev ofType (α : Type) [DefaultCodec α] : TypeAdapter α :=
+/-- Generic constructor for contexts where the default dictionary is a parameter. -/
+abbrev fromDefault (α : Type) [DefaultCodec α] : TypeAdapter α :=
   { codec := DefaultCodec.codec }
+
+/-- Use the same type-to-codec mapping as the model DSL. The elaborated codec's
+combinators are visible to instance search for round-trip laws. -/
+syntax (name := typeAdapterOfType) "TypeAdapter.ofType " term:max : term
+
+private def defaultInput : JsonInputOptions := {}
+
+@[term_elab typeAdapterOfType] def elabOfType : Lean.Elab.Term.TermElab := fun stx expected => do
+  let type ← Lean.Elab.Term.elabType stx[1]
+  Lean.Elab.Term.synthesizeSyntheticMVarsNoPostponing
+  let codec ← materializeDefaultCodec (← Lean.instantiateMVars type)
+  let res ← Lean.Meta.mkAppOptM ``TypeAdapter.mk #[some type, some codec,
+    some (Lean.mkStrLit "Value"), some (Lean.mkConst ``Bool.false), some (Lean.mkConst ``defaultInput)]
+  Lean.Elab.Term.ensureHasType expected res
 
 def validate (a : TypeAdapter α) (j : Json) : Except ValidationError α :=
   ((if a.strict then a.codec.decodeStrict else a.codec.decode) #[] j).toExcept a.title
@@ -42,7 +56,13 @@ def validateVerified (a : TypeAdapter α) (s : String) : Except ValidationError 
 theorem validate_dumpJsonValue_of_valid (a : TypeAdapter α) [Codec.On a.codec]
     (v : α) (h : a.codec.Valid v) : a.validate (a.dumpJsonValue v) = .ok v := by
   unfold validate dumpJsonValue
-  cases a.strict <;> simp [ Codec.On.lax v h, Codec.On.strict v h, Validated.toExcept]
+  cases a.strict <;> simp [Codec.On.lax v h, Codec.On.strict v h, Validated.toExcept]
+
+/-- A lawful codec needs no per-value validity assumption in either mode. -/
+theorem validate_dumpJsonValue (a : TypeAdapter α) [Codec.Lawful a.codec] [Codec.LawfulStrict a.codec]
+    (v : α) : a.validate (a.dumpJsonValue v) = .ok v := by
+  unfold validate dumpJsonValue
+  cases a.strict <;> simp [Codec.Lawful.roundTrip, Codec.LawfulStrict.roundTripStrict, Validated.toExcept]
 
 /-- Standard text round trips require the bounded parser to accept the dump. -/
 theorem validateJson_dumpJson_of_valid (a : TypeAdapter α) [Codec.On a.codec]

@@ -13,6 +13,10 @@ name = "Examples"
 name = "leandantic-demo"
 root = "Main"
 
+[[lean_lib]]
+name = "Tests"
+globs = ["Tests.+"]
+
 [[lean_exe]]
 name = "tests"
 root = "Tests"
