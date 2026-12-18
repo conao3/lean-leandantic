@@ -5,6 +5,7 @@ import Leandantic.JsonSchema
 import Leandantic.Codec
 import Leandantic.Object
 import Leandantic.Model
+import Leandantic.VerifiedJson
 import Leandantic.DSL
 
 /-!
