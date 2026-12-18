@@ -109,3 +109,34 @@ theorem Person.validateVerified_roundtrip (p : Person)
     | none => trivial
     | some s => exact hemail s he
   · exact p.toVJson_toJson
+
+
+/-- Bounds compose in either order, preserving both proofs. -/
+leandantic_model BoundedEndpoint where
+  port : (Codec.nat.atLeast 1).atMost 65535 := 443
+  name : (Codec.string.maxLength 30).minLength 1 := "main"
+  count : Codec.nat.atLeast 1 := 1
+
+example (e : BoundedEndpoint) : 1 ≤ e.port.val.val := e.port.val.property
+example (e : BoundedEndpoint) : e.port.val.val ≤ 65535 := e.port.property
+
+/-- A strict outer model still runs its nested models' cross-field checks. -/
+leandantic_model Schedule (strict := true, extra := .forbid) where
+  entries : Codec.list (Codec.model Booking) := []
+  backup : Codec.option (Codec.model Booking) := none
+
+/-- A meaningful sufficient condition, not a round trip for arbitrary bookings. -/
+theorem Schedule.roundtrip (s : Schedule)
+    (h : ∀ b ∈ s.entries, b.checkIn < b.checkOut)
+    (hb : ∀ b, s.backup = some b → b.checkIn < b.checkOut) :
+    Schedule.validate s.dumpJsonValue = .ok s := by
+  have valid (b : Booking) (hlt : b.checkIn < b.checkOut) : Booking.Valid b := by
+    refine ⟨trivial, trivial, trivial, ?_, ?_⟩
+    · cases b.note <;> trivial
+    · intro p
+      simp [Booking.checks, ModelCheck.all, ModelCheck.and, ModelCheck.ofPred, ModelCheck.empty, hlt]
+  apply Schedule.validate_dumpJsonValue_of_valid
+  refine ⟨fun b hm => valid b (h b hm), ?_, trivial⟩
+  cases he : s.backup with
+  | none => trivial
+  | some b => exact valid b (hb b he)

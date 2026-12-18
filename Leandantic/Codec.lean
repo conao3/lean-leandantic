@@ -158,25 +158,39 @@ instance {c : Codec α} {P : α → Prop} [DecidablePred P] {code : ErrorCode} {
     {schemaMod : Json → Json} [NonNull c] : NonNull (c.refine P code msg schemaMod) :=
   ⟨fun a => NonNull.encode_ne_null (c := c) a.val⟩
 
+/-- Underlying natural number of a primitive or repeatedly refined value. -/
+class NatValue (α : Type) where
+  get : α → Nat
+
+instance : NatValue Nat := ⟨id⟩
+instance [NatValue α] {P : α → Prop} : NatValue (Subtype P) := ⟨fun a => NatValue.get a.val⟩
+
+/-- Underlying string of a primitive or repeatedly refined value. -/
+class StringValue (α : Type) where
+  get : α → String
+
+instance : StringValue String := ⟨id⟩
+instance [StringValue α] {P : α → Prop} : StringValue (Subtype P) := ⟨fun a => StringValue.get a.val⟩
+
 /-- `lo ≤ x` (Pydantic's `ge`). -/
-abbrev atLeast (c : Codec Nat) (lo : Nat) : Codec {n : Nat // lo ≤ n} :=
-  c.refine (lo ≤ ·) .greaterThanEqual (fun _ => s!"Input should be greater than or equal to {lo}")
+abbrev atLeast (c : Codec α) [NatValue α] (lo : Nat) : Codec {n : α // lo ≤ NatValue.get n} :=
+  c.refine (lo ≤ NatValue.get ·) .greaterThanEqual (fun _ => s!"Input should be greater than or equal to {lo}")
     (JsonSchema.withMinimum lo)
 
 /-- `x ≤ hi` (Pydantic's `le`). -/
-abbrev atMost (c : Codec Nat) (hi : Nat) : Codec {n : Nat // n ≤ hi} :=
-  c.refine (· ≤ hi) .lessThanEqual (fun _ => s!"Input should be less than or equal to {hi}")
+abbrev atMost (c : Codec α) [NatValue α] (hi : Nat) : Codec {n : α // NatValue.get n ≤ hi} :=
+  c.refine (NatValue.get · ≤ hi) .lessThanEqual (fun _ => s!"Input should be less than or equal to {hi}")
     (JsonSchema.withMaximum hi)
 
 /-- `n ≤ s.length` (Pydantic's `min_length`). -/
-abbrev minLength (c : Codec String) (n : Nat) : Codec {s : String // n ≤ s.length} :=
-  c.refine (n ≤ ·.length) .stringTooShort
+abbrev minLength (c : Codec α) [StringValue α] (n : Nat) : Codec {s : α // n ≤ (StringValue.get s).length} :=
+  c.refine (fun s => n ≤ (StringValue.get s).length) .stringTooShort
     (fun _ => s!"String should have at least {n} character{if n == 1 then "" else "s"}")
     (JsonSchema.withMinLength n)
 
 /-- `s.length ≤ n` (Pydantic's `max_length`). -/
-abbrev maxLength (c : Codec String) (n : Nat) : Codec {s : String // s.length ≤ n} :=
-  c.refine (·.length ≤ n) .stringTooLong
+abbrev maxLength (c : Codec α) [StringValue α] (n : Nat) : Codec {s : α // (StringValue.get s).length ≤ n} :=
+  c.refine (fun s => (StringValue.get s).length ≤ n) .stringTooLong
     (fun _ => s!"String should have at most {n} character{if n == 1 then "" else "s"}")
     (JsonSchema.withMaxLength n)
 

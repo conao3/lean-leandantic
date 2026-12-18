@@ -1,5 +1,6 @@
+import Lean.Elab.Command
 import Lean.Elab.SyntheticMVars
-import Leandantic.Model
+import Leandantic.Conditional
 
 /-!
 # `leandantic_model`: declare a model once
@@ -37,6 +38,38 @@ syntax (name := codecTypeStx) "codec_type% " term:max : term
     return ty.appArg!
   else
     throwError "codec_type%: expected a term of type `Leandantic.Codec _`, got{indentExpr ty}"
+
+/-- Elaborate an ordinary default first. For a refinement, recursively build the
+subtype and ask the kernel to check its decidable predicate on the literal. -/
+syntax (name := fieldDefaultStx) "field_default% " term:max : term
+
+@[term_elab fieldDefaultStx] def elabFieldDefault : TermElab := fun stx expected => do
+  let some ty := expected | throwError "field default needs an expected type"
+  let d : Term := ⟨stx[1]⟩
+  let rec expand (ty : Expr) (fuel : Nat) : TermElabM Term := do
+    let fuel + 1 := fuel | return d
+    let t ← whnf ty
+    if t.isAppOfArity ``Subtype 2 then
+      let inner ← expand t.appFn!.appArg! fuel
+      `(by first | exact $d | exact ⟨$inner, by decide⟩)
+    else pure d
+  try
+    withoutErrToSorry do
+      let res ← elabTermEnsuringType (← expand ty 64) ty
+      synthesizeSyntheticMVarsNoPostponing
+      return res
+  catch _ => throwErrorAt d "invalid field default: expected a value satisfying{indentExpr ty}"
+
+/-- Emit the unconditional API only when all field codecs have both laws. -/
+elab "leandantic_if_lawful " "[" cs:term,* "]" " then " yes:command " else " no:command : command => do
+  let allLawful ← Lean.Elab.Command.liftTermElabM do
+    for c in cs.getElems do
+      let e ← elabTerm c none
+      synthesizeSyntheticMVarsNoPostponing
+      for law in [``Codec.Lawful, ``Codec.LawfulStrict] do
+        if (← synthInstance? (← mkAppM law #[e])).isNone then return false
+    return true
+  Lean.Elab.Command.elabCommand (if allLawful then yes else no)
 
 declare_syntax_cat leandantic_opt
 syntax ident " := " term : leandantic_opt
@@ -81,6 +114,10 @@ macro_rules
     let mut defs : Array (Option Term) := #[]
     let mut flds : Array Term := #[]
     let mut keys : Array Term := #[]
+    let mut codecs : Array Term := #[]
+    let mut predicates : Array Term := #[]
+    let mut fieldProofs : Array Term := #[]
+    let mut cursor ← `(ha)
     let mut seenKeys : Array (String × String) := #[]
     let mut checkTerms : Array Term := #[]
     for item in items do
@@ -96,9 +133,18 @@ macro_rules
         seenKeys := seenKeys.push (key, fieldName)
         let getter ← `(fun (s : $t) => $(mk n.getId) s)
         let codecTerm ← if isStrict then `(Leandantic.Codec.strict ($c)) else `($c)
+        let d? ← d?.mapM fun d => `(field_default% ($d))
         let fld ← match d? with
           | some d => `(Leandantic.fieldD $(quote key) $codecTerm ($d) $getter)
           | none => `(Leandantic.field $(quote key) $codecTerm $getter)
+        codecs := codecs.push codecTerm
+        predicates := predicates.push (← `(Leandantic.Codec.Valid $codecTerm ($(mk n.getId) a)))
+        let h ← `(($cursor).1)
+        let fp ← match d? with
+          | some d => `(Leandantic.ObjCodec.At.fieldD' $(quote key) $codecTerm ($d) $getter a $h b)
+          | none => `(Leandantic.ObjCodec.At.field' $(quote key) $codecTerm $getter a $h b)
+        fieldProofs := fieldProofs.push fp
+        cursor ← `(($cursor).2)
         names := names.push n
         tys := tys.push (← `(codec_type% ($c)))
         defs := defs.push d?
@@ -115,111 +161,80 @@ macro_rules
     let keyList ← `([$keys,*])
     let schema := mk `schema
     let title : Term := quote (tn.eraseMacroScopes.toString (escape := false))
-    if checkTerms.isEmpty then
-      let finalBody ← if forbidExtra then `(($body).forbidExtra) else pure body
-      if forbidExtra then
-        `($[$doc?:docComment]? structure $t:ident where
-            $[$names:ident : $tys $[:= $defs]?]*
-          def $schema : Leandantic.ObjCodec $t $t := $finalBody
-          instance : Leandantic.Model $t := ⟨$title, $schema⟩
-          instance $(mk `lawfulModel):ident : Leandantic.LawfulModel $t := by leandantic_lawful $schema
-          derive_leandantic $t
-          /-- Round trip on `Lean.Json` values. -/
-          theorem $(mk `validate_dumpJsonValue) (a : $t) :
-              $(mk `validate) ($(mk `dumpJsonValue) a) = .ok a :=
-            Leandantic.Model.validate_dumpJsonValue a
-          /-- Dumping emits exactly the declared JSON keys, in order. -/
-          theorem $(mk `dump_keys) (a : $t) : (($schema).encode a).map Prod.fst = $keyList :=
-            ($schema).encode_keys a
-          /-- Keys that the model does not declare are rejected with `extra_forbidden`. -/
-          theorem $(mk `validate_rejects_unknown) (kvs : Std.TreeMap.Raw String Lean.Json compare)
-              (hwf : kvs.WF) (k : String) (v : Lean.Json) (hk : k ∉ $keyList) :
-              ∃ e, $(mk `validate) (.obj (kvs.insert k v)) = .error e ∧
-                   Leandantic.ErrorCode.extraForbidden ∈ e.codes :=
-            Leandantic.Model.validate_rejects_unknown kvs hwf k v hk)
-      else
-        `($[$doc?:docComment]? structure $t:ident where
-            $[$names:ident : $tys $[:= $defs]?]*
-          def $schema : Leandantic.ObjCodec $t $t := $finalBody
-          instance : Leandantic.Model $t := ⟨$title, $schema⟩
-          instance $(mk `lawfulModel):ident : Leandantic.LawfulModel $t := by leandantic_lawful $schema
-          derive_leandantic $t
-          /-- Round trip on `Lean.Json` values. -/
-          theorem $(mk `validate_dumpJsonValue) (a : $t) :
-              $(mk `validate) ($(mk `dumpJsonValue) a) = .ok a :=
-            Leandantic.Model.validate_dumpJsonValue a
-          /-- Dumping emits exactly the declared JSON keys, in order. -/
-          theorem $(mk `dump_keys) (a : $t) : (($schema).encode a).map Prod.fst = $keyList :=
-            ($schema).encode_keys a
-          /-- Keys that the model does not declare never change the validation result. -/
-          theorem $(mk `validate_ignores_unknown) (kvs : Std.TreeMap.Raw String Lean.Json compare)
-              (hwf : kvs.WF) (k : String) (v : Lean.Json) (hk : k ∉ $keyList) :
-              $(mk `validate) (.obj (kvs.insert k v)) = $(mk `validate) (.obj kvs) :=
-            Leandantic.Model.validate_insert_unknown kvs hwf k v hk)
+    let base := mk `baseSchema
+    let checks := mk `checks
+    let valid := mk `Valid
+    let chkList ← `([$checkTerms,*])
+    let baseBody ← if forbidExtra then `(($body).forbidExtra) else pure body
+    let schemaBody ← if checkTerms.isEmpty then `($base) else `(($base).withCheck $checks)
+    let mut pred ← if checkTerms.isEmpty then `(True) else `(($checks).Passes a)
+    for fieldPred in predicates.reverse do
+      pred ← `($fieldPred ∧ $pred)
+    let mut pf ← `(Leandantic.ObjCodec.At.map' $(mk `mk) $(fieldProofs[0]!))
+    for f in fieldProofs[1:] do
+      pf ← `(Leandantic.ObjCodec.At.seq' $pf $f)
+    if forbidExtra then pf ← `(Leandantic.ObjCodec.At.forbid' $pf)
+    if !checkTerms.isEmpty then pf ← `(Leandantic.ObjCodec.At.check' $checks $cursor $pf)
+    let atProof ← `(fun a ha b => $pf)
+    let atThm := mk `schema_at_valid
+    let onInst := mk `onModel
+    let condProof ← `(theorem $(mk `validate_dumpJsonValue_of_valid) (a : $t) (h : $valid a) :
+        $(mk `validate) ($(mk `dumpJsonValue) a) = .ok a := by
+      have hrt := Leandantic.Codec.On.lax (c := Leandantic.Codec.model $t) a h #[]
+      exact congrArg (fun v => Leandantic.Validated.toExcept (Leandantic.Model.name $t) v) hrt)
+    let lawfulCmd ← if checkTerms.isEmpty then
+      `(section
+        instance $(mk `lawfulModel):ident : Leandantic.LawfulModel $t := by
+          change Leandantic.LawfulModel $t
+          leandantic_lawful $base
+        theorem $(mk `validate_dumpJsonValue) (a : $t) :
+            $(mk `validate) ($(mk `dumpJsonValue) a) = .ok a :=
+          Leandantic.Model.validate_dumpJsonValue a
+        end)
     else
-      let baseSchema := mk `baseSchema
-      let checksIdent := mk `checks
-      let chkList ← `([$checkTerms,*])
-      let baseBody ← if forbidExtra then `(($body).forbidExtra) else pure body
-      if forbidExtra then
-        `($[$doc?:docComment]? structure $t:ident where
-            $[$names:ident : $tys $[:= $defs]?]*
-          def $baseSchema : Leandantic.ObjCodec $t $t := $baseBody
-          def $checksIdent : Leandantic.ModelCheck $t := Leandantic.ModelCheck.all $chkList
-          def $schema : Leandantic.ObjCodec $t $t := ($baseSchema).withCheck $checksIdent
-          instance : Leandantic.Model $t := ⟨$title, $schema⟩
-          derive_leandantic $t
-          /-- Soundness: any accepted value satisfies all cross-field checks. -/
-          theorem $(mk `validate_checks_ok) {j : Lean.Json} {a : $t}
-              (h : $(mk `validate) j = .ok a) : ($checksIdent).check #[] a = #[] :=
-            Leandantic.Model.validate_withCheck_ok rfl h
-          /-- Conditional round trip: any value passing the cross-field checks round-trips on `Lean.Json`. -/
-          theorem $(mk `validate_dumpJsonValue_of_valid) (a : $t)
-              (ha : ($checksIdent).Passes a) :
-              $(mk `validate) ($(mk `dumpJsonValue) a) = .ok a := by
-            apply Leandantic.Model.validate_dumpJsonValue_when (P := ($checksIdent).Passes)
-            · show Leandantic.ObjCodec.RoundTripWhen (($baseSchema).withCheck $checksIdent) ($checksIdent).Passes id
-              apply Leandantic.ObjCodec.RoundTripWhen.withCheck'
-              unfold $baseSchema:ident
-              leandantic_roundtrip
-            · show List.Nodup (Leandantic.ObjCodec.keys $schema)
-              decide
-            · exact ha
-          /-- Dumping emits exactly the declared JSON keys, in order. -/
-          theorem $(mk `dump_keys) (a : $t) : (($schema).encode a).map Prod.fst = $keyList :=
-            ($schema).encode_keys a
-          /-- Keys that the model does not declare are rejected with `extra_forbidden`. -/
-          theorem $(mk `validate_rejects_unknown) (kvs : Std.TreeMap.Raw String Lean.Json compare)
-              (hwf : kvs.WF) (k : String) (v : Lean.Json) (hk : k ∉ $keyList) :
-              ∃ e, $(mk `validate) (.obj (kvs.insert k v)) = .error e ∧
-                   Leandantic.ErrorCode.extraForbidden ∈ e.codes :=
-            Leandantic.Model.validate_rejects_unknown kvs hwf k v hk)
-      else
-        `($[$doc?:docComment]? structure $t:ident where
-            $[$names:ident : $tys $[:= $defs]?]*
-          def $baseSchema : Leandantic.ObjCodec $t $t := $baseBody
-          def $checksIdent : Leandantic.ModelCheck $t := Leandantic.ModelCheck.all $chkList
-          def $schema : Leandantic.ObjCodec $t $t := ($baseSchema).withCheck $checksIdent
-          instance : Leandantic.Model $t := ⟨$title, $schema⟩
-          derive_leandantic $t
-          /-- Soundness: any accepted value satisfies all cross-field checks. -/
-          theorem $(mk `validate_checks_ok) {j : Lean.Json} {a : $t}
-              (h : $(mk `validate) j = .ok a) : ($checksIdent).check #[] a = #[] :=
-            Leandantic.Model.validate_withCheck_ok rfl h
-          /-- Conditional round trip: any value passing the cross-field checks round-trips on `Lean.Json`. -/
-          theorem $(mk `validate_dumpJsonValue_of_valid) (a : $t)
-              (ha : ($checksIdent).Passes a) :
-              $(mk `validate) ($(mk `dumpJsonValue) a) = .ok a := by
-            apply Leandantic.Model.validate_dumpJsonValue_when (P := ($checksIdent).Passes)
-            · show Leandantic.ObjCodec.RoundTripWhen (($baseSchema).withCheck $checksIdent) ($checksIdent).Passes id
-              apply Leandantic.ObjCodec.RoundTripWhen.withCheck'
-              unfold $baseSchema:ident
-              leandantic_roundtrip
-            · show List.Nodup (Leandantic.ObjCodec.keys $schema)
-              decide
-            · exact ha
-          /-- Dumping emits exactly the declared JSON keys, in order. -/
-          theorem $(mk `dump_keys) (a : $t) : (($schema).encode a).map Prod.fst = $keyList :=
-            ($schema).encode_keys a)
+      `(theorem $(mk `validate_dumpJsonValue_of_valid) (a : $t) (ha : ($checks).Passes a) :
+          $(mk `validate) ($(mk `dumpJsonValue) a) = .ok a := by
+        apply Leandantic.Model.validate_dumpJsonValue_when (P := ($checks).Passes)
+        · show Leandantic.ObjCodec.RoundTripWhen (($base).withCheck $checks) ($checks).Passes id
+          apply Leandantic.ObjCodec.RoundTripWhen.withCheck'
+          unfold $base:ident
+          leandantic_roundtrip
+        · decide
+        · exact ha)
+    let keysThm ← if forbidExtra then
+      `(theorem $(mk `validate_rejects_unknown) (kvs : Std.TreeMap.Raw String Lean.Json compare)
+            (hwf : kvs.WF) (k : String) (v : Lean.Json) (hk : k ∉ $keyList) :
+            ∃ e, $(mk `validate) (.obj (kvs.insert k v)) = .error e ∧
+                 Leandantic.ErrorCode.extraForbidden ∈ e.codes :=
+          Leandantic.Model.validate_rejects_unknown kvs hwf k v hk)
+    else if checkTerms.isEmpty then
+      `(theorem $(mk `validate_ignores_unknown) [Leandantic.LawfulModel $t]
+            (kvs : Std.TreeMap.Raw String Lean.Json compare)
+            (hwf : kvs.WF) (k : String) (v : Lean.Json) (hk : k ∉ $keyList) :
+            $(mk `validate) (.obj (kvs.insert k v)) = $(mk `validate) (.obj kvs) :=
+          Leandantic.Model.validate_insert_unknown kvs hwf k v hk)
+    else `(section end)
+    let sound ← if checkTerms.isEmpty then `(section end) else
+      `(theorem $(mk `validate_checks_ok) {j : Lean.Json} {a : $t}
+          (h : $(mk `validate) j = .ok a) : ($checks).check #[] a = #[] :=
+          Leandantic.Model.validate_withCheck_ok rfl h)
+    `($[$doc?:docComment]? structure $t:ident where
+        $[$names:ident : $tys $[:= $defs]?]*
+      def $base : Leandantic.ObjCodec $t $t := $baseBody
+      def $checks : Leandantic.ModelCheck $t := Leandantic.ModelCheck.all $chkList
+      def $schema : Leandantic.ObjCodec $t $t := $schemaBody
+      instance : Leandantic.Model $t := ⟨$title, $schema⟩
+      derive_leandantic $t
+      def $valid (a : $t) : Prop := $pred
+      theorem $atThm : ∀ a : $t, $valid a → ∀ b : Bool, ($schema).At a a b := $atProof
+      instance (priority := low) $onInst:ident : Leandantic.Codec.On (Leandantic.Codec.model $t) where
+        Valid := $valid
+        lax a h p := Leandantic.Model.decode_dump_on a false ($atThm a h false) (by decide) p
+        strict a h p := Leandantic.Model.decode_dump_on a true ($atThm a h true) (by decide) p
+      leandantic_if_lawful [$codecs,*] then $lawfulCmd else $condProof
+      theorem $(mk `dump_keys) (a : $t) : (($schema).encode a).map Prod.fst = $keyList :=
+        ($schema).encode_keys a
+      $sound:command
+      $keysThm:command)
 
 end Leandantic

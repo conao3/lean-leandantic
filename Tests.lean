@@ -438,6 +438,27 @@ def main : IO UInt32 := do
      | .ok p => p.name == "Ada\tLovelace" && p.age.val == 20
      | .error _ => false)
 
+  IO.println "== composed constraints and checked containers =="
+  check ref "checked defaults on missing fields"
+    ((BoundedEndpoint.validateJson "{}").toOption.map (fun e => e.port.val.val) == some 443)
+  check ref "lower and upper port limits"
+    (codesOf (BoundedEndpoint.validateJson "{\"port\":0}") == ["greater_than_equal"] &&
+     codesOf (BoundedEndpoint.validateJson "{\"port\":65536}") == ["less_than_equal"])
+  check ref "reverse and forward string bounds"
+    ((((Codec.string.minLength 1).maxLength 30).decode #[] (.str "")).errors.size == 1)
+  check ref "forward and reverse nat bounds" (
+    ((Codec.nat.atMost 4 |>.atLeast 2).decodeStrict #[] (.str "3")).errors.size == 1 &&
+    ((Codec.nat.atMost 4 |>.atLeast 2).decode #[] (.str "3")).errors.size == 0)
+  check ref "bounded schema keeps both keywords"
+    (((Codec.nat.atLeast 1).atMost 65535).jsonSchema.compress == "{\"maximum\":65535,\"minimum\":1,\"type\":\"integer\"}" &&
+     ((Codec.string.maxLength 30).minLength 1).jsonSchema.compress == "{\"maxLength\":30,\"minLength\":1,\"type\":\"string\"}")
+  check ref "nested model defaults and null option" ((Schedule.validateJson "{\"backup\":null}").isOk)
+  check ref "nested cross-field errors retain list and optional paths"
+    (let r := Schedule.validateJson "{\"entries\":[{\"check_in\":10,\"check_out\":5,\"guests\":1}],\"backup\":{\"check_in\":2,\"check_out\":2,\"guests\":1}}"
+     locsOf r == ["entries[0]", "backup"] && codesOf r == ["invalid_range", "invalid_range"])
+  check ref "strict checked nested elements reject coercion"
+    (locsOf (Schedule.validateJson "{\"entries\":[{\"check_in\":\"2\",\"check_out\":5,\"guests\":1}]}") == ["entries[0].check_in"])
+
   let s ← ref.get
   IO.println s!"\n{s.passed} passed, {s.failed} failed"
   return if s.failed == 0 then 0 else 1

@@ -1,0 +1,110 @@
+import Leandantic.Model
+
+namespace Leandantic
+open Lean
+
+/-- Values satisfying `Valid` round-trip in both modes. Unlike an unconditional
+law, this can express runtime-only checks on nested records. -/
+class Codec.On (c : Codec α) where
+  Valid : α → Prop
+  lax : ∀ a, Valid a → ∀ p, c.decode p (c.encode a) = .ok a
+  strict : ∀ a, Valid a → ∀ p, c.decodeStrict p (c.encode a) = .ok a
+
+namespace Codec
+instance (priority := low) {c : Codec α} [Lawful c] [LawfulStrict c] : On c :=
+  ⟨fun _ => True, fun a _ => Lawful.roundTrip a, fun a _ => LawfulStrict.roundTripStrict a⟩
+
+abbrev Valid (c : Codec α) [On c] : α → Prop := On.Valid (c := c)
+
+instance {c : Codec α} [On c] : On c.strict :=
+  ⟨c.Valid, On.strict (c := c), On.strict (c := c)⟩
+
+theorem decodeList_on (c : Codec α) (vs : List α) (p : Path) (i : Nat)
+    (h : ∀ a ∈ vs, ∀ q, c.decode q (c.encode a) = .ok a) :
+    decodeList c p i (vs.map c.encode) = .ok vs := by
+  induction vs generalizing i with
+  | nil => rfl
+  | cons a xs ih =>
+    simp only [List.map_cons, decodeList, h a (by simp), ih (i + 1) (fun x hx => h x (by simp [hx]))]
+    rfl
+
+instance {c : Codec α} [On c] : On (list c) where
+  Valid vs := ∀ a ∈ vs, c.Valid a
+  lax vs h p := by
+    change decodeList c p 0 (vs.map c.encode).toArray.toList = _
+    rw [List.toList_toArray]
+    exact decodeList_on c vs p 0 fun a ha => On.lax a (h a ha)
+  strict vs h p := by
+    change decodeList c.strict p 0 (vs.map c.strict.encode).toArray.toList = _
+    rw [List.toList_toArray]
+    exact decodeList_on c.strict vs p 0 fun a ha => On.strict a (h a ha)
+
+private theorem decodeOption_on (c : Codec α) [NonNull c] (a : α) (p : Path)
+    (h : c.decode p (c.encode a) = .ok a) : (option c).decode p ((option c).encode (some a)) = .ok (some a) := by
+  have hn := NonNull.encode_ne_null (c := c) a
+  change (match c.encode a with | .null => Validated.ok none | j => (c.decode p j).map some) = .ok (some a)
+  generalize c.encode a = j at *
+  cases j <;> simp_all [Validated.map]
+
+instance {c : Codec α} [On c] [NonNull c] : On (option c) where
+  Valid | none => True | some a => c.Valid a
+  lax | none, _, _ => rfl | some a, h, p => decodeOption_on c a p (On.lax a h p)
+  strict | none, _, _ => rfl | some a, h, p => decodeOption_on c.strict a p (On.strict a h p)
+
+end Codec
+
+/-- A single schema traversal with a fixed source record allows conditional field
+laws to compose independently of aliases, defaults, and extra-key policy. -/
+def ObjCodec.At (oc : ObjCodec σ α) (s : σ) (a : α) (strict : Bool) : Prop :=
+  ∀ p look, (∀ kv ∈ oc.encode s, look kv.1 = some kv.2) →
+    (if strict then oc.decodeStrict p look else oc.decode p look) = .ok a
+
+namespace ObjCodec.At
+theorem field' (key : String) (c : Codec α) [Codec.On c] (g : σ → α) (s : σ)
+    (h : c.Valid (g s)) (b : Bool) : (field key c g).At s (g s) b := by
+  intro p l hl
+  have hk := hl _ (List.mem_singleton.mpr rfl)
+  cases b <;> simp [field, hk, Codec.On.lax _ h, Codec.On.strict _ h]
+
+theorem fieldD' (key : String) (c : Codec α) [Codec.On c] (d : α) (g : σ → α) (s : σ)
+    (h : c.Valid (g s)) (b : Bool) : (fieldD key c d g).At s (g s) b := by
+  intro p l hl
+  have hk := hl _ (List.mem_singleton.mpr rfl)
+  cases b <;> simp [fieldD, hk, Codec.On.lax _ h, Codec.On.strict _ h]
+
+theorem map' (f : α → β) {oc : ObjCodec σ α} {s a b} (h : oc.At s a b) :
+    (f <$> oc).At s (f a) b := by
+  intro p l hl
+  have ha := h p l hl
+  cases b <;> simp_all [Functor.map, ObjCodec.map, Validated.map]
+
+theorem seq' {f : ObjCodec σ (α → β)} {x : ObjCodec σ α} {s a g b}
+    (hf : f.At s g b) (hx : x.At s a b) : (f <*> x).At s (g a) b := by
+  intro p l hl
+  have h₁ := hf p l (fun kv hm => hl kv (List.mem_append_left _ hm))
+  have h₂ := hx p l (fun kv hm => hl kv (List.mem_append_right _ hm))
+  cases b <;> simp_all [Seq.seq, ObjCodec.seq, Validated.seq]
+
+theorem forbid' {oc : ObjCodec σ α} {s a b} (h : oc.At s a b) : oc.forbidExtra.At s a b := h
+
+theorem check' {oc : ObjCodec σ α} {s a b} (chk : ModelCheck α)
+    (hp : chk.Passes a) (h : oc.At s a b) : (oc.withCheck chk).At s a b := by
+  intro p l hl
+  have hv := h p l hl
+  cases b <;> simp_all [ObjCodec.withCheck, hp p]
+
+end ObjCodec.At
+
+theorem Model.decode_dump_on [Model α] (a : α) (b : Bool) (h : (schema (α := α)).At a a b)
+    (hnd : (schema (α := α)).keys.Nodup) (p : Path) :
+    (if b then decodeAtStrict p (dumpJsonValue a) else decodeAt p (dumpJsonValue a)) = .ok a := by
+  let oc := schema (α := α)
+  have hh := h p (objLookup (Std.TreeMap.Raw.ofList (oc.encode a) compare)) (by
+    apply objLookup_mkObj
+    simpa only [ObjCodec.encode_keys] using hnd)
+  have he := checkExtraKeys_ofList oc.keys p (oc.encode a) (oc.encode_keys a)
+  cases b <;> cases hp : oc.extra <;>
+    simp_all [decodeAt, decodeAtStrict, dumpJsonValue, Json.mkObj, ← show oc = schema (α := α) from rfl,
+      Validated.map, Validated.seq]
+
+end Leandantic

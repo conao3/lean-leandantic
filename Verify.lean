@@ -96,3 +96,11 @@ error: leandantic_model: duplicate JSON key "name" (collision between fields `fi
 leandantic_model DuplicateAliasTest where
   first  as "name" : Codec.string
   second as "name" : Codec.string
+
+#print axioms Schedule.roundtrip
+#print axioms Schedule.schema_at_valid
+
+/-- error: invalid field default: expected a value satisfying
+  { n // 1 ≤ Codec.NatValue.get n } -/
+#guard_msgs in
+example : codec_type% (Codec.nat.atLeast 1) := field_default% (0)

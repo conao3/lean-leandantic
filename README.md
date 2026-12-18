@@ -52,7 +52,7 @@ example (b : Booking) (h : b.checkIn < b.checkOut) :
 `T.validate` / `T.validateJson` / `T.validateJsonWith` / `T.dumpJsonValue` / `T.dumpJson` /
 `T.jsonSchema` / `T.jsonSchemaString`, and the model's theorems. Each field line is
 `name [as "wire_key"] : codec [:= default]`; the field type is read off the codec, and
-constraints are `Subtype`s (`u.age.property : 18 ≤ u.age.val`). It works inside namespaces.
+type-checked literals can also initialize a refined field (for example, `count : Codec.nat.atLeast 1 := 1`). Bounds compose in either order: `(Codec.nat.atLeast 1).atMost 65535` and `(Codec.string.maxLength 30).minLength 1` preserve both bounds, in the schema and as nested subtype proofs. Other constraints are `Subtype`s (`u.age.property : 18 ≤ u.age.val`). It works inside namespaces.
 This block is compiled as `ReadmeDemo.lean` (`lake env lean ReadmeDemo.lean`); more in
 `Examples/DSL.lean` and `Examples/Advanced.lean`.
 
@@ -94,6 +94,7 @@ is not part of the generated structure's type, Leandantic keeps the proof bounda
   (e.g., `Booking.validate_range : Booking.validate j = .ok b → b.checkIn < b.checkOut`).
 - **Conditional round-trip**: `T.validate_dumpJsonValue_of_valid` proves that any value `a : T`
   satisfying `T.checks.Passes a` round-trips on `Lean.Json`.
+- Checked models nest inside lists and options, including in strict outer models. The generated `T.Valid` predicate composes the field and cross-field validity conditions; `Schedule.roundtrip` in `Examples/Advanced.lean` proves the result from the actual ordering of every nested booking.
 - No false unconditional `LawfulModel` instance is generated when runtime cross-field checks exist.
 
 ## JSON Schema generation
