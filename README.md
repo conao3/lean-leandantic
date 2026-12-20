@@ -1,4 +1,4 @@
-# Leandantic
+# leandantic
 
 [![CI](https://github.com/conao3/lean-leandantic/actions/workflows/ci.yml/badge.svg)](https://github.com/conao3/lean-leandantic/actions/workflows/ci.yml) · [Apache-2.0](LICENSE) · [Examples](Examples)
 
@@ -260,7 +260,7 @@ import the upstream demo, examples, or tests. No package publication is assumed.
 ## Build and test
 
 Run `bash scripts/check.sh` with Lean 4.35.0, Bash and Python 3. It builds
-the library and examples, runs the tests, checks each imported Leandantic
+the library and examples, runs the tests, checks each imported `Leandantic`
 declaration for transitive dependencies on axioms outside `propext`,
 `Classical.choice` and `Quot.sound`, and checks selected generated proofs.
 It also runs the README examples and builds a separate Lake consumer.
