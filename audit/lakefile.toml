@@ -7,9 +7,9 @@ name = "leandantic"
 path = ".."
 
 [[require]]
-name = "assay"
+name = "leanassay"
 git = "https://github.com/conao3/lean-leanassay"
-rev = "c389ff7ba9d3734f2771d0a64c3ec238ed9cb799"
+rev = "da091b2d76c449ecb2894de1e7f9650c5a2edb0f"
 
 [[lean_lib]]
 name = "Audit"

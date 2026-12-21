@@ -1,4 +1,4 @@
-import Assay
+import Leanassay
 import Leandantic.Codec
 
 open Leandantic.Codec
