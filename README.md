@@ -12,6 +12,7 @@
 </p>
 
 <p align="center">
+  <a href="https://sample.conao3.com/leandantic/">Live demo</a> |
   <a href="#install">Install</a> |
   <a href="#quickstart">Quickstart</a> |
   <a href="#cross-field-checks">Cross-field checks</a> |
@@ -26,6 +27,8 @@
 Pydantic-style validation for Lean 4. Declare a model once to get a Lean
 structure, JSON validation, structured errors, an encoder and JSON Schema.
 Use the constraints as proofs in the rest of your program.
+
+Try it in your browser at [sample.conao3.com/leandantic/](https://sample.conao3.com/leandantic/).
 
 ## Install
 
