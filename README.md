@@ -1,6 +1,27 @@
-# leandantic
+<p align="center">
+  <img src="docs/assets/banner.png" alt="leandantic: Pydantic-style validation with Lean 4 proofs" width="880">
+</p>
 
-[![CI](https://github.com/conao3/lean-leandantic/actions/workflows/ci.yml/badge.svg)](https://github.com/conao3/lean-leandantic/actions/workflows/ci.yml) · [Apache-2.0](LICENSE) · [Examples](Examples)
+<p align="center"><strong>Pydantic-style validation with Lean 4 proofs</strong></p>
+
+<p align="center">
+  <a href="https://github.com/conao3/lean-leandantic/actions/workflows/ci.yml"><img src="https://github.com/conao3/lean-leandantic/actions/workflows/ci.yml/badge.svg?branch=master" alt="CI"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/conao3/lean-leandantic" alt="License: Apache-2.0"></a>
+  <a href="lean-toolchain"><img src="https://img.shields.io/badge/Lean-v4.35.0-blue" alt="Lean v4.35.0"></a>
+  <a href="https://github.com/conao3/lean-leandantic/stargazers"><img src="https://img.shields.io/github/stars/conao3/lean-leandantic?style=flat" alt="GitHub stars"></a>
+</p>
+
+<p align="center">
+  <a href="#install">Install</a> |
+  <a href="#quickstart">Quickstart</a> |
+  <a href="#cross-field-checks">Cross-field checks</a> |
+  <a href="#round-trip-guarantees">Round-trip guarantees</a> |
+  <a href="#json-schema-and-custom-codecs">JSON Schema</a> |
+  <a href="Examples">Examples</a> |
+  <a href="#build-and-test">Build and test</a>
+</p>
+
+# leandantic
 
 Pydantic-style validation for Lean 4. Declare a model once to get a Lean
 structure, JSON validation, structured errors, an encoder and JSON Schema.
