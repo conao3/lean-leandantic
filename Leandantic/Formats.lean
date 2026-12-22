@@ -44,6 +44,7 @@ private def digits (n : Nat) (s : String) := s.length == n && s.toList.all Char.
 
 /-- Gregorian YYYY-MM-DD with leap years; four-digit years 0001 through 9999. -/
 def date (s : String) : Bool := Id.run do
+  if s.utf8ByteSize != 10 then return false
   let [y, m, d] := s.splitOn "-" | return false
   unless digits 4 y && digits 2 m && digits 2 d do return false
   let some year := y.toNat? | return false
@@ -58,28 +59,33 @@ def date (s : String) : Bool := Id.run do
 
 /-- Local clock HH:MM:SS. No leap seconds, timezone, or fractional seconds. -/
 def time (s : String) : Bool := Id.run do
+  if s.utf8ByteSize != 8 then return false
   let [h, m, sec] := s.splitOn ":" | return false
   unless digits 2 h && digits 2 m && digits 2 sec do return false
   return h < "24" && m < "60" && sec < "60"
 
 /-- UTC timestamp YYYY-MM-DDTHH:MM:SSZ. -/
 def dateTime (s : String) : Bool := Id.run do
+  if s.utf8ByteSize != 20 then return false
   let [d, t] := s.splitOn "T" | return false
   return date d && t.endsWith "Z" && time (t.dropEnd 1).toString
 
 /-- Hyphenated hexadecimal UUID; no restriction on version or variant bits. -/
 def uuid (s : String) : Bool :=
-  let groups := s.splitOn "-"
-  groups.map String.length == [8, 4, 4, 4, 12] && groups.all (fun g =>
-    g.toList.all fun c => c.isDigit || ('a' ≤ c && c ≤ 'f') || ('A' ≤ c && c ≤ 'F'))
+  if s.utf8ByteSize != 36 then false
+  else
+    let groups := s.splitOn "-"
+    groups.map String.length == [8, 4, 4, 4, 12] && groups.all (fun g =>
+      g.toList.all fun c => c.isDigit || ('a' ≤ c && c ≤ 'f') || ('A' ≤ c && c ≤ 'F'))
 
 /-- A deliberately narrow ASCII mailbox: dot-separated nonempty local atoms and
 DNS labels, including at least one dot in the domain. No DNS/network lookup. -/
 def email (s : String) : Bool := Id.run do
+  if s.utf8ByteSize < 5 || s.utf8ByteSize > 254 then return false
   let [localPart, domain] := s.splitOn "@" | return false
   let labels := domain.splitOn "."
   let okAtom := fun (a : String) => !a.isEmpty &&
-    a.toList.all (fun c => c.isAlphanum || "_+-".toList.contains c)
+    a.toList.all (fun c => c.isAlphanum || c == '_' || c == '+' || c == '-')
   let okLabel := fun (a : String) => !a.isEmpty && a.length ≤ 63 &&
     !a.startsWith "-" && !a.endsWith "-" && a.toList.all (fun c => c.isAlphanum || c == '-')
   return s.length ≤ 254 && localPart.length ≤ 64 && (localPart.splitOn ".").all okAtom &&

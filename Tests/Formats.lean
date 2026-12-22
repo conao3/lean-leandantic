@@ -74,6 +74,22 @@ def run (ref : IO.Ref Stats) : IO Unit := do
     (acceptsFormat Codec.email "alice.dev+tag@sub.example.org" &&
      ["a..b@example.org", "a@-bad.example", "a@localhost", "a@@b.c", "例@example.org"].all
        (fun s => !acceptsFormat Codec.email s))
+  check ref "email: exact 5-byte and 254-byte boundaries accepted, 4-byte and 255-byte rejected"
+    (let local64 := String.ofList (List.replicate 64 'a')
+     let lbl61 := String.ofList (List.replicate 61 'b')
+     let email254 := s!"{local64}@{lbl61}.{lbl61}.{lbl61}.org"
+     let email255 := s!"{local64}@{lbl61}.{lbl61}.{lbl61}.info"
+     email254.utf8ByteSize == 254 && email255.utf8ByteSize == 255 &&
+       acceptsFormat Codec.email "a@b.c" && !acceptsFormat Codec.email "a@bc" &&
+       acceptsFormat Codec.email email254 && !acceptsFormat Codec.email email255)
+  check ref "formats: O(1) byte-size guards reject 250k-delimiter inputs without splitting"
+    (let bigHyph := String.ofList (List.replicate 250000 '-')
+     let bigColon := String.ofList (List.replicate 250000 ':')
+     let bigT := String.ofList (List.replicate 250000 'T')
+     let bigDots := "a@" ++ String.ofList (List.replicate 250000 '.')
+     !Codec.Format.date bigHyph && !Codec.Format.uuid bigHyph &&
+       !Codec.Format.time bigColon && !Codec.Format.dateTime bigT &&
+       !Codec.Format.email bigDots)
   let roles := Codec.enumString "reader" ["writer", "reader"]
   check ref "enum: case sensitivity and deduplicated JSON Schema"
     (acceptsFormat roles "reader" && !acceptsFormat roles "Reader" &&
