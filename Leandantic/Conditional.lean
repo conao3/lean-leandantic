@@ -106,11 +106,23 @@ theorem seq' {f : ObjCodec σ (α → β)} {x : ObjCodec σ α} {s a g b}
 
 theorem forbid' {oc : ObjCodec σ α} {s a b} (h : oc.At s a b) : oc.forbidExtra.At s a b := h
 
+theorem contramap' (f : σ' → σ) {oc : ObjCodec σ α} {s : σ'} {a : α} {b : Bool}
+    (h : oc.At (f s) a b) : (oc.contramap f).At s a b :=
+  fun p l hl => h p l hl
+
 theorem check' {oc : ObjCodec σ α} {s a b} (chk : ModelCheck α)
     (hp : chk.Passes a) (h : oc.At s a b) : (oc.withCheck chk).At s a b := by
   intro p l hl
   have hv := h p l hl
   cases b <;> simp_all [ObjCodec.withCheck, hp p]
+
+theorem refine' {oc : ObjCodec σ α} {s : σ} {a : α} {b : Bool}
+    (P : α → Prop) [DecidablePred P] (code : ErrorCode) (msg : α → String)
+    (relLoc : Path := #[]) (hP : P a) (h : oc.At s a b) :
+    (oc.refine P code msg relLoc).At s ⟨a, hP⟩ b := by
+  intro p l hl
+  have hv := h p l hl
+  cases b <;> simp_all [ObjCodec.refine]
 
 end ObjCodec.At
 

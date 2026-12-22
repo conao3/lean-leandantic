@@ -177,3 +177,38 @@ example (b : Booking.Checked) : b.val.checkIn < b.val.checkOut := b.property
 #print axioms Model.validateVerified_dumpVerified_of_valid
 #print axioms TypeAdapter.validateVerified_dumpVerified
 #print axioms TypeAdapter.validateVerified_dumpVerified_of_valid
+#print axioms ObjCodec.RoundTrip.contramap_refine'
+#print axioms ObjCodec.RoundTripStrict.contramap_refine'
+#print axioms ObjCodec.At.contramap'
+#print axioms ObjCodec.At.refine'
+
+namespace RefinedCombinatorModel
+structure RawPair where
+  low : Nat
+  high : Nat
+
+abbrev OrderedPair := { p : RawPair // p.low < p.high }
+
+def baseSchema : ObjCodec RawPair RawPair :=
+  RawPair.mk
+    <$> field "low" Codec.nat RawPair.low
+    <*> field "high" Codec.nat RawPair.high
+
+def pairSchema : ObjCodec OrderedPair OrderedPair :=
+  (baseSchema.refine (fun p => p.low < p.high) (.custom "order")
+    (fun _ => "Invalid interval")).contramap Subtype.val
+
+instance : Model OrderedPair where
+  name := "OrderedPair"
+  schema := pairSchema
+
+instance orderedPairLawful : LawfulModel OrderedPair := by
+  leandantic_lawful pairSchema
+
+theorem orderedPair_roundtrip (p : OrderedPair) :
+    Model.validate (Model.dumpJsonValue p) = .ok p :=
+  Model.validate_dumpJsonValue p
+end RefinedCombinatorModel
+
+#print axioms RefinedCombinatorModel.orderedPairLawful
+#print axioms RefinedCombinatorModel.orderedPair_roundtrip

@@ -350,6 +350,13 @@ theorem refine' {oc : ObjCodec σ α} {f : σ → α} (P : α → Prop) [Decidab
   intro s p look hl
   simp only [ObjCodec.refine, h s p look hl, hP s, dite_true]
 
+theorem contramap_refine' {oc : ObjCodec σ α} {f : σ' → α}
+    (g : σ' → σ) (P : α → Prop) [DecidablePred P]
+    (code : ErrorCode) (msg : α → String) (relLoc : Path := #[])
+    (h : RoundTrip (oc.contramap g) f) (hP : ∀ s, P (f s)) :
+    RoundTrip ((oc.refine P code msg relLoc).contramap g) (fun s => ⟨f s, hP s⟩) :=
+  refine' P code msg relLoc h hP
+
 end RoundTrip
 
 namespace RoundTripStrict
@@ -408,6 +415,13 @@ theorem refine' {oc : ObjCodec σ α} {f : σ → α} (P : α → Prop) [Decidab
     RoundTripStrict (oc.refine P code msg relLoc) (fun s => ⟨f s, hP s⟩) := by
   intro s p look hl
   simp only [ObjCodec.refine, h s p look hl, hP s, dite_true]
+
+theorem contramap_refine' {oc : ObjCodec σ α} {f : σ' → α}
+    (g : σ' → σ) (P : α → Prop) [DecidablePred P]
+    (code : ErrorCode) (msg : α → String) (relLoc : Path := #[])
+    (h : RoundTripStrict (oc.contramap g) f) (hP : ∀ s, P (f s)) :
+    RoundTripStrict ((oc.refine P code msg relLoc).contramap g) (fun s => ⟨f s, hP s⟩) :=
+  refine' P code msg relLoc h hP
 
 end RoundTripStrict
 
@@ -500,31 +514,39 @@ end Local
 end ObjCodec
 
 /-- Proves `RoundTrip schema id` for a schema built from `<$>`, `<*>`, `field`, `fieldD`,
-`optField`, `forbidExtra`, `contramap` and `pure`. -/
+`optField`, `forbidExtra`, `contramap`, `refine` and `pure`. -/
 macro "leandantic_roundtrip" : tactic => `(tactic| (
   apply ObjCodec.RoundTrip.ofEq
   · repeat (first
       | apply ObjCodec.RoundTrip.forbidExtra'
+      | apply ObjCodec.RoundTrip.contramap_refine'
+      | apply ObjCodec.RoundTrip.refine'
+      | apply ObjCodec.RoundTrip.contramap'
       | apply ObjCodec.RoundTrip.seq'
       | apply ObjCodec.RoundTrip.map'
       | apply ObjCodec.RoundTrip.field'
       | apply ObjCodec.RoundTrip.fieldD'
       | apply ObjCodec.RoundTrip.fieldDValidated'
-      | apply ObjCodec.RoundTrip.pure')
-  · intro s; rfl))
+      | apply ObjCodec.RoundTrip.pure'
+      | exact fun s => s.property)
+  · intro s; first | rfl | exact Subtype.eta s _))
 
 /-- Proves `RoundTripStrict schema id` for a schema built from the same combinators. -/
 macro "leandantic_roundtrip_strict" : tactic => `(tactic| (
   apply ObjCodec.RoundTripStrict.ofEq
   · repeat (first
       | apply ObjCodec.RoundTripStrict.forbidExtra'
+      | apply ObjCodec.RoundTripStrict.contramap_refine'
+      | apply ObjCodec.RoundTripStrict.refine'
+      | apply ObjCodec.RoundTripStrict.contramap'
       | apply ObjCodec.RoundTripStrict.seq'
       | apply ObjCodec.RoundTripStrict.map'
       | apply ObjCodec.RoundTripStrict.field'
       | apply ObjCodec.RoundTripStrict.fieldD'
       | apply ObjCodec.RoundTripStrict.fieldDValidated'
-      | apply ObjCodec.RoundTripStrict.pure')
-  · intro s; rfl))
+      | apply ObjCodec.RoundTripStrict.pure'
+      | exact fun s => s.property)
+  · intro s; first | rfl | exact Subtype.eta s _))
 
 /-- Proves `Local schema` for a schema built from the same combinators (plus `withCheck`/`refine`). -/
 macro "leandantic_local" : tactic => `(tactic| (
