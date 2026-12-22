@@ -22,74 +22,81 @@ structure JsonInputOptions where
 namespace JsonInputOptions
 open Std.Internal.Parsec Std.Internal.Parsec.String
 
+private def firstErr : Option ErrorDetail → Option ErrorDetail → Option ErrorDetail
+  | some e, _ => some e
+  | none, e => e
+
 -- Lean's normal parser inserts into a TreeMap and thus loses earlier duplicates.
 -- Reuse its string/number token parsers (including Unicode escape handling).
--- Track duplicate decoded keys at each object while constructing the same Json.
+-- Track duplicate decoded keys at each object while always parsing the full input
+-- so malformed JSON never gets misreported as a duplicate-key error.
 mutual
-  private partial def value (p : Path) : Parser (Except ErrorDetail Json) := do
+  private partial def value (p : Path) : Parser (Json × Option ErrorDetail) := do
     match ← peek! with
     | '[' =>
       skip; ws
       if (← peek!) == ']' then
         skip; ws
-        return .ok (.arr #[])
-      items p #[]
+        return (.arr #[], none)
+      items p #[] none
     | '{' =>
       skip; ws
       if (← peek!) == '}' then
         skip; ws
-        return .ok (Json.mkObj [])
-      fields p ∅
+        return (Json.mkObj [], none)
+      fields p ∅ none
     | '"' =>
       skip
       let t ← Json.Parser.str
       ws
-      return .ok (.str t)
-    | 't' => skipString "true"; ws; return .ok (.bool true)
-    | 'f' => skipString "false"; ws; return .ok (.bool false)
-    | 'n' => skipString "null"; ws; return .ok .null
+      return (.str t, none)
+    | 't' => skipString "true"; ws; return (.bool true, none)
+    | 'f' => skipString "false"; ws; return (.bool false, none)
+    | 'n' => skipString "null"; ws; return (.null, none)
     | c =>
       if c == '-' || c.isDigit then
         let n ← Json.Parser.num
         ws
-        return .ok (.num n)
+        return (.num n, none)
       else fail "unexpected input"
 
-  private partial def items (p : Path) (acc : Array Json) : Parser (Except ErrorDetail Json) := do
-    match ← value (p.push (.index acc.size)) with
-    | .error e => return .error e
-    | .ok j =>
-      let acc := acc.push j
-      match ← any with
-      | ']' => ws; return .ok (.arr acc)
-      | ',' => ws; items p acc
-      | _ => fail "unexpected array separator"
+  private partial def items (p : Path) (acc : Array Json) (dup : Option ErrorDetail) :
+      Parser (Json × Option ErrorDetail) := do
+    let (j, d) ← value (p.push (.index acc.size))
+    let dup := firstErr dup d
+    let acc := acc.push j
+    match ← any with
+    | ']' => ws; return (.arr acc, dup)
+    | ',' => ws; items p acc dup
+    | _ => fail "unexpected array separator"
 
-  private partial def fields (p : Path) (acc : Std.TreeMap.Raw String Json compare) :
-      Parser (Except ErrorDetail Json) := do
+  private partial def fields (p : Path) (acc : Std.TreeMap.Raw String Json compare)
+      (dup : Option ErrorDetail) : Parser (Json × Option ErrorDetail) := do
     skipChar '"'
     let k ← Json.Parser.str
     ws; skipChar ':'; ws
     let q := p.push (.key k)
-    if acc.contains k then
-      return .error { loc := q, code := .jsonDuplicateKey, msg := "Duplicate JSON object key" }
-    match ← value q with
-    | .error e => return .error e
-    | .ok j =>
-      let acc := acc.insert k j
-      match ← any with
-      | '}' => ws; return .ok (.obj acc)
-      | ',' => ws; fields p acc
-      | _ => fail "unexpected object separator"
+    let dup :=
+      if acc.contains k then
+        firstErr dup (some { loc := q, code := .jsonDuplicateKey, msg := "Duplicate JSON object key" })
+      else dup
+    let (j, d) ← value q
+    let dup := firstErr dup d
+    let acc := acc.insert k j
+    match ← any with
+    | '}' => ws; return (.obj acc, dup)
+    | ',' => ws; fields p acc dup
+    | _ => fail "unexpected object separator"
 end
 
 private def parseUnique (s : String) : Except ErrorDetail Json :=
   match Parser.run (do
     ws
     let r ← value #[]
-    if r.isOk then eof
+    eof
     return r) s with
-  | .ok j => j
+  | .ok (_, some e) => .error e
+  | .ok (j, none) => .ok j
   | .error _ => .error invalidJson
 
 /-- Parse one JSON value without retaining syntax-error input. The opt-in mode

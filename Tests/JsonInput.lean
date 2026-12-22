@@ -32,6 +32,27 @@ def run (ref : IO.Ref Stats) : IO Unit := do
   check ref "unique mode rejects malformed documents and trailing data"
     (["[1,]", "{\"a\":1,}", "{\"a\" 1}", "01", "[]0", "\"\\q\"", ""].all fun s =>
       match opts.parse s with | .error e => e.code == .jsonInvalid | .ok _ => false)
+  check ref "unique mode reports syntax errors even after a duplicate key"
+    (["{\"a\":1,\"a\":}", "{\"a\":1,\"a\":2", "{\"a\":1,\"a\":2} 0", "[{\"a\":1,\"a\":2},]"].all fun s =>
+      match opts.parse s with | .error e => e.code == .jsonInvalid | .ok _ => false)
+  check ref "unique mode keeps the earliest duplicate key in document order"
+    ((match opts.parse "{\"a\":1,\"a\":{\"x\":1,\"x\":2}}" with
+      | .error e => e.code == .jsonDuplicateKey && renderPath e.loc == "a"
+      | .ok _ => false) &&
+     (match opts.parse "{\"a\":{\"x\":1,\"x\":2},\"a\":3}" with
+      | .error e => e.code == .jsonDuplicateKey && renderPath e.loc == "a.x"
+      | .ok _ => false))
+  let parityCorpus : List String :=
+    ["", "   ", "\t\r\n null \n", "true", "false", "0", "-0", "-42", "3.1415", "-0.01e-9", "1E+12",
+     "[]", "[ ]", "[1, 2, [3, []]]", "{}", "{ }", "{\"k\" : [ { \"v\" : \"\\n\\t\\/\\\"\\\\\" } ]}",
+     "\"\\u0041\\ud83d\\ude00\"", "[", "{", "\"abc", "[1,", "{\"a\":", "{\"a\":1",
+     "{} trailing", "[] 1", "\uFEFF{}", "\uFEFFnull", "tru", "fals", "nul", "-"]
+  check ref "unique mode agrees with Lean.Json.parse across valid, malformed, and truncated inputs"
+    (parityCorpus.all fun s =>
+      match opts.parse s, Lean.Json.parse s with
+      | .ok a, .ok b => a.compress == b.compress
+      | .error e, .error _ => e.code == .jsonInvalid
+      | _, _ => false)
   check ref "paths distinguish literal dots, brackets, empty keys and root"
     (renderPath #[.key "a.b"] == "[\"a.b\"]" && renderPath #[.key "a", .key "b"] == "a.b" &&
      renderPath #[.key "a[0]"] == "[\"a[0]\"]" && renderPath #[.key ""] == "[\"\"]" &&
