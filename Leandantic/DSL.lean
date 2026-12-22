@@ -167,6 +167,13 @@ syntax withPosition("where " str (&"at" ident)? " : " term " => " str) : leandan
 syntax (docComment)? "leandantic_model " ident ("(" leandantic_opt,+ ")")? " where"
   many1Indent(ppLine leandantic_item) : command
 
+private def checkNotReservedField (reserved : List Name) (kind : String) (n : Ident) : MacroM Unit := do
+  let fieldId := n.getId.eraseMacroScopes
+  if reserved.contains fieldId then
+    let fieldName := fieldId.toString (escape := false)
+    Macro.throwErrorAt n
+      s!"leandantic_model: field '{fieldName}' conflicts with a generated {kind}; rename the Lean field and preserve the JSON key with 'as \"{fieldName}\"'"
+
 macro_rules
   | `($[$doc?:docComment]? leandantic_model $t:ident $[($opts:leandantic_opt,*)]? where $items:leandantic_item*) => do
     let tn := t.getId
@@ -201,6 +208,7 @@ macro_rules
             | _ => Macro.throwErrorAt v "leandantic_model: `extra` must be `.ignore` or `.forbid`"
           | other => Macro.throwErrorAt k s!"leandantic_model: unknown option `{other}` (expected `strict`, `extra`, or `derive`)"
         | _ => Macro.throwUnsupported
+    let mut helperDecls : Array Command := #[]
     let mut names : Array Ident := #[]
     let mut tys : Array Term := #[]
     let mut defs : Array (Option Term) := #[]
@@ -212,11 +220,13 @@ macro_rules
     let mut cursor ← `(ha)
     let mut seenKeys : Array (String × String) := #[]
     let reserved : List Name := [`mk, `rec, `recOn, `casesOn, `noConfusion, `noConfusionType,
-      `ctorIdx, `ctorElim, `below, `brecOn, `sizeOf_spec, `ext, `ext_iff, `baseSchema,
-      `checks, `schema, `Valid, `schema_at_valid, `onModel, `lawfulModel, `validate,
+      `toCtorIdx, `ctorIdx, `ctorElim, `below, `brecOn, `sizeOf_spec, `ext, `ext_iff, `beq,
+      `baseSchema, `checks, `schema, `Valid, `schema_at_valid, `onModel, `lawfulModel, `validate,
       `validateJson, `validateJsonWith, `validateJsonWithOptions, `dumpJsonValue, `dumpJson,
       `jsonSchema, `jsonSchemaString, `validate_dumpJsonValue, `validate_dumpJsonValue_of_valid,
       `dump_keys, `validate_rejects_unknown, `validate_ignores_unknown, `validate_checks_ok]
+    let checkReserved : List Name :=
+      [`Meets, `Checked, `checks_iff, `validateChecked, `validateJsonChecked]
     let mut checkTerms : Array Term := #[]
     let mut conditions : Array Term := #[]
     for item in items do
@@ -224,8 +234,7 @@ macro_rules
       | `(leandantic_item| $n:ident $[as $alias?]? : $c:term $[:= $d?]?) =>
         let fieldId := n.getId.eraseMacroScopes
         let fieldName := fieldId.toString (escape := false)
-        if reserved.contains fieldId then
-          Macro.throwErrorAt n s!"leandantic_model: field '{fieldName}' conflicts with a generated name; rename the Lean field and preserve the JSON key with 'as \"{fieldName}\"'"
+        checkNotReservedField reserved "name" n
         let key := match alias? with
           | some s => s.getString
           | none => fieldName
@@ -233,11 +242,21 @@ macro_rules
           Macro.throwErrorAt item
             s!"leandantic_model: duplicate JSON key \"{key}\" (collision between fields `{prevField}` and `{fieldName}`)"
         seenKeys := seenKeys.push (key, fieldName)
+        let idx := names.size
         let getter ← `(fun (s : $t) => $(mk n.getId) s)
         let c ← expandBounds c d?
-        let c ← `(as_codec% ($c))
-        let codecTerm ← if isStrict then `(Leandantic.Codec.strict ($c)) else `($c)
-        let d? ← d?.mapM fun d => `(field_default% ($d))
+        let baseCodec ← `(as_codec% ($c))
+        let codecExpr ← if isStrict then `(Leandantic.Codec.strict ($baseCodec)) else pure baseCodec
+        let codecId := mkIdent (← Macro.addMacroScope (Name.mkSimple s!"fieldCodec_{idx}"))
+        helperDecls := helperDecls.push (← `(abbrev $codecId := $codecExpr))
+        let codecTerm : Term ← `($codecId)
+        let fieldTy ← `(codec_type% $codecTerm)
+        let d? ← match d? with
+          | some d =>
+            let defaultId := mkIdent (← Macro.addMacroScope (Name.mkSimple s!"fieldDefault_{idx}"))
+            helperDecls := helperDecls.push (← `(abbrev $defaultId : $fieldTy := field_default% ($d)))
+            pure (some (← `($defaultId)))
+          | none => pure none
         let fld ← match d? with
           | some d => `(Leandantic.fieldDValidated $(quote key) $codecTerm ($d) $getter)
           | none => `(Leandantic.field $(quote key) $codecTerm $getter)
@@ -250,11 +269,15 @@ macro_rules
         fieldProofs := fieldProofs.push fp
         cursor ← `(($cursor).2)
         names := names.push n
-        tys := tys.push (← `(codec_type% ($c)))
+        tys := tys.push fieldTy
         defs := defs.push d?
         flds := flds.push fld
         keys := keys.push (quote key)
       | `(leandantic_item| where $code:str $[at $fieldName:ident]? : $pred:term => $msg:str) =>
+        let codeStr := code.getString
+        if ErrorCode.isBuiltinName codeStr then
+          Macro.throwErrorAt code
+            s!"leandantic_model: check code \"{codeStr}\" conflicts with a built-in ErrorCode; choose a custom code name"
         let loc ← match fieldName with
           | none => `(#[])
           | some name =>
@@ -340,9 +363,7 @@ macro_rules
       let checkIff := mk `checks_iff
       let validateChecked := mk `validateChecked
       for n in names do
-        let id := n.getId.eraseMacroScopes
-        if [`Meets, `Checked, `checks_iff, `validateChecked, `validateJsonChecked].contains id then
-          Macro.throwErrorAt n s!"leandantic_model: field '{id}' conflicts with a generated check name"
+        checkNotReservedField checkReserved "check name" n
       `(section
         def $meets (a : $t) : Prop := $condition
         abbrev $checked := { a : $t // $meets a }
@@ -366,7 +387,7 @@ macro_rules
           | .error e => .error { title := Leandantic.Model.name $t, errors := #[e] }
         end)
     let deriveCmd ← if deriveInstances then `(deriving instance Repr, BEq for $t) else `(section end)
-    `($[$doc?:docComment]? structure $t:ident where
+    let mainCmd ← `($[$doc?:docComment]? structure $t:ident where
         $[$names:ident : $tys $[:= $defs]?]*
       $deriveCmd:command
       def $base : Leandantic.ObjCodec $t $t := $baseBody
@@ -385,6 +406,7 @@ macro_rules
         ($schema).encode_keys a
       $sound:command
       $keysThm:command)
+    return mkNullNode ((helperDecls.map (·.raw)).push mainCmd.raw)
 
 end Leandantic
 

@@ -27,18 +27,32 @@ def PathSeg.toJson : PathSeg → Json
 private def unsafePathChar (c : Char) : Bool :=
   let n := c.toNat
   n < 0x20 || (0x7F ≤ n && n ≤ 0x9F) || n == 0x061C ||
-    (0x200E ≤ n && n ≤ 0x200F) || (0x2028 ≤ n && n ≤ 0x202E) ||
-    (0x2066 ≤ n && n ≤ 0x2069)
+    (0x200B ≤ n && n ≤ 0x200F) || (0x2028 ≤ n && n ≤ 0x202E) ||
+    n == 0x2060 || (0x2066 ≤ n && n ≤ 0x2069) ||
+    n == 0xFEFF || (0xFFF9 ≤ n && n ≤ 0xFFFB) ||
+    (0xE0000 ≤ n && n ≤ 0xE007F)
+
+private def escapeHex16 (u : Nat) : String :=
+  let hex (d : Nat) : Char := Char.ofNat (if d < 10 then 48 + d else 87 + d)
+  "\\u" ++ String.ofList
+    [hex ((u / 4096) % 16), hex ((u / 256) % 16), hex ((u / 16) % 16), hex (u % 16)]
 
 private def escapePathKey (k : String) : String :=
   k.foldl (fun acc c =>
     if c == '"' then acc ++ "\\\""
     else if c == '\\' then acc ++ "\\\\"
     else if unsafePathChar c then
-      let hex := fun n => Char.ofNat (if n < 10 then 48 + n else 87 + n)
       let n := c.toNat
-      acc ++ "\\u" ++ String.ofList [hex (n / 4096), hex (n / 256 % 16), hex (n / 16 % 16), hex (n % 16)]
+      if n < 0x10000 then
+        acc ++ escapeHex16 n
+      else
+        let m := n - 0x10000
+        acc ++ escapeHex16 (0xD800 + m / 0x400) ++ escapeHex16 (0xDC00 + m % 0x400)
     else acc.push c) ""
+
+private def quotedPathChar (c : Char) : Bool :=
+  let n := c.toNat
+  unsafePathChar c || c == ' ' || n == 0x00A0 || n == 0x3000 || ".[]\\\"".contains c
 
 /-- Simple keys use dot notation; special keys are quoted, e.g. `map["a.b"][1]`.
 The empty path is `<root>`, distinct from a key of that spelling. -/
@@ -47,7 +61,7 @@ def renderPath (p : Path) : String :=
   p.foldl (init := "") fun acc s =>
     match s with
     | .key k =>
-      if k.isEmpty || k == "<root>" || k.any (fun c => unsafePathChar c || ".[]\\\"".contains c)
+      if k.isEmpty || k == "<root>" || k.any quotedPathChar
       then acc ++ "[\"" ++ escapePathKey k ++ "\"]"
       else if acc.isEmpty then k else acc ++ "." ++ k
     | .index i => acc ++ "[" ++ toString i ++ "]"
@@ -109,6 +123,22 @@ def ErrorCode.toString : ErrorCode → String
   | .custom n => n
 
 instance : ToString ErrorCode := ⟨ErrorCode.toString⟩
+
+/-- All built-in (non-`custom`) error codes. -/
+def ErrorCode.builtins : List ErrorCode :=
+  [ .jsonInvalid, .modelType, .missing, .stringType, .natType, .natParsing,
+    .boolType, .boolParsing, .listType, .greaterThanEqual, .lessThanEqual,
+    .stringTooShort, .stringTooLong, .jsonTooDeep, .jsonExponentTooLarge,
+    .jsonTooLarge, .jsonMantissaTooLarge, .jsonDuplicateKey, .extraForbidden,
+    .valueError ]
+
+/-- True when `name` matches one of the built-in `ErrorCode` wire strings. -/
+def ErrorCode.isBuiltinName (name : String) : Bool :=
+  (ErrorCode.builtins.map ErrorCode.toString).contains name
+
+private theorem ErrorCode.builtins_complete (c : ErrorCode)
+    (h : ∀ s, c ≠ .custom s) : c ∈ ErrorCode.builtins := by
+  cases c <;> first | decide | exact False.elim (h _ rfl)
 
 /-- A single validation failure.
 

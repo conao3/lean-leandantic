@@ -52,6 +52,10 @@ def run (ref : IO.Ref Stats) : IO Unit := do
   let decimals := TypeAdapter.ofType Lean.JsonNumber
   check ref "adapter decimal rendering respects the default exponent and digit limits" <|
     values.all fun x => (decimals.validateJson (decimals.dumpJson x)).toOption.any (exact x)
+  check ref "negative decimals with exponents 17..400 round-trip within default limits" <|
+    ([⟨-1, 17⟩, ⟨-10, 17⟩, ⟨-42, 200⟩, ⟨-999999999999999999, 400⟩] : List Lean.JsonNumber).all fun x =>
+      (({} : JsonLimits).scan (JsonOutput.number x)).isNone &&
+        (decimals.validateJson (decimals.dumpJson x)).toOption.any (exact x)
   check ref "arbitrarily large scales remain compact" <|
     decimals.dumpJson ⟨1, 1000000000000⟩ == "1e-1000000000000"
   let acceptsFormat := fun {α : Type} (c : Codec α) (s : String) => (c.decodeStrict #[] (.str s)).errors.isEmpty
@@ -112,6 +116,15 @@ def run (ref : IO.Ref Stats) : IO Unit := do
     ((Windows.validateJson "{\"windows\":{}}").isOk &&
      let j := Lean.Json.mkObj ((List.range 1500).map fun i => ("k" ++ toString i, Lean.Json.num ⟨Int.ofNat i, 0⟩))
      match maps.decodeStrict #[] j with | .ok m => m.val.length == 1500 | .err _ => false)
+  check ref "maps: malformed raw TreeMap key order is rejected with map_order"
+    (let revTree := Std.TreeMap.Raw.ofList [("z", Lean.Json.num 1), ("a", Lean.Json.num 2)]
+       (fun a b => (compare a b).swap)
+     let dupTree := Std.TreeMap.Raw.ofList [("a", Lean.Json.num 1), ("a", Lean.Json.num 2)]
+       (fun _ _ => .lt)
+     let badOrder : Std.TreeMap.Raw String Lean.Json compare := ⟨⟨revTree.inner.inner⟩⟩
+     let dupOrder : Std.TreeMap.Raw String Lean.Json compare := ⟨⟨dupTree.inner.inner⟩⟩
+     (maps.decode #[] (.obj badOrder)).errors.toList.map (·.code) == [.custom "map_order"] &&
+       (maps.decodeStrict #[] (.obj dupOrder)).errors.toList.map (·.code) == [.custom "map_order"])
   check ref "checked Window map: strict coercion and cross-field errors retain keys"
     (let r := Windows.validateJson "{\"windows\":{\"z\":{\"a\":\"1\",\"b\":3},\"a\":{\"a\":2,\"b\":2}}}"
      locsOf r == ["windows.a", "windows.z.a"] && codesOf r == ["window_order", "nat_type"])

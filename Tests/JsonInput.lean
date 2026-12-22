@@ -17,6 +17,11 @@ def run (ref : IO.Ref Stats) : IO Unit := do
     (codesOf (User.validateJsonWith { maxMantissaDigits := 3 } "{\"age\":12.34}") == ["json_mantissa_too_large"])
   check ref "separate tokens, quoted numbers and escaped quotes do not increase mantissa count"
     (({ maxMantissaDigits := 2 } : JsonLimits).scan "[12, \"abc\\\"123.456e90000\", -10]").isNone
+  check ref "leading-zero exponents evaluate numeric magnitude rather than digit count"
+    ((({} : JsonLimits).scan "1e000001").isNone &&
+     (({} : JsonLimits).scan "1e-000001").isNone &&
+     (({} : JsonLimits).scan "1e000400").isNone &&
+     (({} : JsonLimits).scan "1e000401").map (·.code) == some .jsonExponentTooLarge)
   check ref "Lean's default duplicate behavior remains last-key-wins"
     ((User.validateJson "{\"name\":\"X\",\"age\":20,\"age\":21}").toOption.map (·.age) == some 21)
   let opts : JsonInputOptions := { rejectDuplicateKeys := true }
@@ -61,6 +66,15 @@ def run (ref : IO.Ref Stats) : IO Unit := do
     (renderPath #[.key "\"\\"] == "[\"\\\"\\\\\"]" &&
      renderPath #[.key "a\nb"] == "[\"a\\u000ab\"]" &&
      renderPath #[.key (String.singleton (Char.ofNat 0x202e))] == "[\"\\u202e\"]")
+  check ref "paths quote spaces and escape zero-width and non-BMP invisible characters"
+    (renderPath #[.key " "] == "[\" \"]" &&
+     renderPath #[.key "admin "] == "[\"admin \"]" &&
+     renderPath #[.key "a\u00a0b"] == "[\"a\u00a0b\"]" &&
+     renderPath #[.key "a\u3000b"] == "[\"a\u3000b\"]" &&
+     renderPath #[.key "ad\u200bmin"] == "[\"ad\\u200bmin\"]" &&
+     renderPath #[.key "a\u2060\ufeff\ufff9b"] == "[\"a\\u2060\\ufeff\\ufff9b\"]" &&
+     renderPath #[.key (String.singleton (Char.ofNat 0xE0001))] == "[\"\\udb40\\udc01\"]" &&
+     renderPath #[.key (String.singleton (Char.ofNat 0xE007F))] == "[\"\\udb40\\udc7f\"]")
   check ref "JSON Pointer follows RFC 6901"
     (renderPointer #[] == "" && renderPointer #[.key ""] == "/" &&
      renderPointer #[.key "m~n", .key "a/b", .index 0] == "/m~0n/a~1b/0")

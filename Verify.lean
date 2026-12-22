@@ -139,6 +139,28 @@ leandantic_model DuplicateDslOption (strict := true, strict := false) where
 leandantic_model ReservedDslField where
   schema : String
 
+/-- error: leandantic_model: field 'beq' conflicts with a generated name; rename the Lean field and preserve the JSON key with 'as "beq"' -/
+#guard_msgs in
+leandantic_model ReservedBeqField (derive := true) where
+  beq : Bool
+
+/-- error: leandantic_model: field 'toCtorIdx' conflicts with a generated name; rename the Lean field and preserve the JSON key with 'as "toCtorIdx"' -/
+#guard_msgs in
+leandantic_model ReservedToCtorIdxField where
+  toCtorIdx : Nat
+
+/-- error: leandantic_model: field 'Checked' conflicts with a generated check name; rename the Lean field and preserve the JSON key with 'as "Checked"' -/
+#guard_msgs in
+leandantic_model ReservedCheckField where
+  Checked : Nat
+  where "custom_check" : (fun m => m.Checked > 0) => "must be positive"
+
+/-- error: leandantic_model: check code "missing" conflicts with a built-in ErrorCode; choose a custom code name -/
+#guard_msgs in
+leandantic_model BuiltinCheckCodeCollision where
+  a : Nat
+  where "missing" : (fun m => m.a > 0) => "must be positive"
+
 /-- error: leandantic_model: unknown field 'missing' in check location (declare it before the check) -/
 #guard_msgs in
 leandantic_model UnknownDslCheckLocation where
