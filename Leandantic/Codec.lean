@@ -76,6 +76,28 @@ def maxCoercionDigits : Nat := 4096
 def canCoerceInteger (s : String) (signed : Bool := false) : Bool :=
   s.utf8ByteSize ≤ maxCoercionDigits + if signed && s.startsWith "-" then 1 else 0
 
+/-- Pre-parse classification for quoted integer coercion. -/
+inductive IntegerCoercionCheck where
+  | withinLimit
+  | tooManyDigits
+  | invalidLargeInput
+  deriving DecidableEq, Repr
+
+private def isAsciiDigitList : List Char → Bool
+  | [] => false
+  | cs => cs.all Char.isDigit
+
+/-- Classify a string before arbitrary-precision integer parsing so oversized
+non-numeric strings report an ordinary parse failure without retaining the
+payload, while genuine digit strings over the cap report the digit-limit error. -/
+def checkIntegerCoercion (s : String) (signed : Bool := false) : IntegerCoercionCheck :=
+  let hasMinus := signed && s.startsWith "-"
+  if s.utf8ByteSize ≤ maxCoercionDigits + (if hasMinus then 1 else 0) then
+    .withinLimit
+  else
+    let digits := if hasMinus then s.toList.tail else s.toList
+    if isAsciiDigitList digits then .tooManyDigits else .invalidLargeInput
+
 /-- Convert a nonnegative decimal mantissa and scale exactly. Reject a nonzero
 fraction early when the scale is much larger than the mantissa's bit length. -/
 def decimalNat? (m scale : Nat) : Option Nat :=
@@ -132,9 +154,14 @@ def nat : Codec Nat where
       | none => .fail p .natType "Input should be a valid natural number, got a fractional number" j
     | .num _ => .fail p .natType "Input should be a valid natural number, got a negative number" j
     | .str s =>
-      if !canCoerceInteger s then
+      match checkIntegerCoercion s with
+      | .tooManyDigits =>
         .fail p .natParsing s!"Quoted natural number exceeds {maxCoercionDigits} digits"
-      else match s.toNat? with
+      | .invalidLargeInput =>
+        .fail p .natParsing
+          "Input should be a valid natural number, unable to parse string as a natural number"
+      | .withinLimit =>
+        match s.toNat? with
         | some m => .ok m
         | none => .fail p .natParsing
             "Input should be a valid natural number, unable to parse string as a natural number" j
@@ -142,7 +169,7 @@ def nat : Codec Nat where
   decodeStrict p j := match j with
     | .num ⟨.ofNat m, 0⟩ => .ok m
     | .num ⟨.ofNat _, _ + 1⟩ =>
-      .fail p .natType "Input should be a valid natural number, got a fractional number" j
+      .fail p .natType "Input should be a valid natural number without a fractional part or exponent" j
     | .num _ => .fail p .natType "Input should be a valid natural number, got a negative number" j
     | j => .fail p .natType "Input should be a valid natural number" j
   encode n := .num ⟨.ofNat n, 0⟩

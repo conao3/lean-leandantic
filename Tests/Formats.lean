@@ -142,6 +142,42 @@ def run (ref : IO.Ref Stats) : IO Unit := do
        (Codec.int.decode #[] (.str ("-" ++ digits n))).errors.isEmpty &&
        let es := (Codec.nat.decode #[] (.str (digits (n + 1)))).errors ++
          (Codec.int.decode #[] (.str ("-" ++ digits (n + 1)))).errors
-       es.size == 2 && es.all (·.input.isNone))
+       es.size == 2 && es.all (fun e => e.input.isNone && e.msg.contains "exceeds 4096 digits"))
+
+  check ref "oversized non-digit strings report parse errors (not digit-limit errors) with redaction"
+    (let jp := String.ofList (List.replicate 1400 'あ')
+     let alpha := String.ofList (List.replicate 5000 'a')
+     let es := (Codec.nat.decode #[] (.str jp)).errors ++
+       (Codec.nat.decode #[] (.str alpha)).errors ++
+       (Codec.int.decode #[] (.str jp)).errors ++
+       (Codec.int.decode #[] (.str alpha)).errors
+     es.size == 4 && es.all (fun e => e.input.isNone && !e.msg.contains "exceeds"))
+
+  check ref "strict nat reports non-fractional scaled integer tokens accurately"
+    (let es := (Codec.nat.decodeStrict #[] (.num ⟨240, 1⟩)).errors
+     es.toList.map (·.msg) ==
+       ["Input should be a valid natural number without a fractional part or exponent"])
+
+  check ref "format schemas carry regex patterns aligned with year 0001..9999 and 00..59 seconds"
+    (let pat := fun {α : Type} (c : Codec α) =>
+       match c.jsonSchema.getObjVal? "pattern" with
+       | .ok (.str s) => some s
+       | _ => none
+     let datePat := "(000[1-9]|00[1-9][0-9]|0[1-9][0-9]{2}|[1-9][0-9]{3})-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])"
+     let timePat := "([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]"
+     pat Codec.date == some ("^" ++ datePat ++ "$") &&
+       pat Codec.time == some ("^" ++ timePat ++ "$") &&
+       pat Codec.dateTime == some ("^" ++ datePat ++ "T" ++ timePat ++ "Z$") &&
+       pat Codec.uuid == some "^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$")
+
+  check ref "quoted integer coercion boundaries match Lean 4.35.0 toNat?/toInt? behavior"
+    ((["+5", " 5", "5 ", "٣"].all fun s =>
+       !(Codec.nat.decode #[] (.str s)).errors.isEmpty &&
+       !(Codec.int.decode #[] (.str s)).errors.isEmpty) &&
+     !(Codec.nat.decode #[] (.str "-0")).errors.isEmpty &&
+     (match Codec.int.decode #[] (.str "-0") with | .ok n => n == 0 | .err _ => false) &&
+     (match Codec.nat.decode #[] (.str "1_000"), Codec.int.decode #[] (.str "1_000") with
+      | .ok a, .ok b => a == 1000 && b == 1000
+      | _, _ => false))
 
 end Tests.Formats

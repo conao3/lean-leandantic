@@ -11,9 +11,13 @@ def int : Codec Int where
   decode p j := match j with
     | .num ⟨n, 0⟩ => .ok n
     | .str s =>
-      if !canCoerceInteger s true then
+      match checkIntegerCoercion s true with
+      | .tooManyDigits =>
         .fail p (.custom "int_parsing") s!"Quoted signed integer exceeds {maxCoercionDigits} digits"
-      else match s.toInt? with
+      | .invalidLargeInput =>
+        .fail p (.custom "int_parsing") "Expected a signed integer"
+      | .withinLimit =>
+        match s.toInt? with
         | some n => .ok n
         | none => .fail p (.custom "int_parsing") "Expected a signed integer" j
     | _ => .fail p (.custom "int_type") "Expected a signed integer" j
@@ -96,13 +100,23 @@ end Format
 abbrev formatted (label : String) (test : String → Bool) (schema : Json → Json) :=
   string.refine (fun s => test s = true) (.custom label) (fun _ => "Invalid " ++ label) schema
 
-abbrev date := formatted "date" Format.date (JsonSchema.setProp "format" "date")
+private def datePattern : String :=
+  "(000[1-9]|00[1-9][0-9]|0[1-9][0-9]{2}|[1-9][0-9]{3})-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])"
+
+private def timePattern : String :=
+  "([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]"
+
+abbrev date := formatted "date" Format.date (fun schema =>
+  JsonSchema.setProp "pattern" ("^" ++ datePattern ++ "$")
+    (JsonSchema.setProp "format" "date" schema))
 abbrev time := formatted "time" Format.time
-  (JsonSchema.setProp "pattern" "^([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]$")
+  (JsonSchema.setProp "pattern" ("^" ++ timePattern ++ "$"))
 abbrev dateTime := formatted "date-time" Format.dateTime (fun schema =>
-  JsonSchema.setProp "pattern" "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
+  JsonSchema.setProp "pattern" ("^" ++ datePattern ++ "T" ++ timePattern ++ "Z$")
     (JsonSchema.setProp "format" "date-time" schema))
-abbrev uuid := formatted "uuid" Format.uuid (JsonSchema.setProp "format" "uuid")
+abbrev uuid := formatted "uuid" Format.uuid (fun schema =>
+  JsonSchema.setProp "pattern" "^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$"
+    (JsonSchema.setProp "format" "uuid" schema))
 abbrev email := formatted "email" Format.email (JsonSchema.setProp "format" "email")
 
 /-- A case-sensitive string from an explicit enumeration. Empty sets are rejected
