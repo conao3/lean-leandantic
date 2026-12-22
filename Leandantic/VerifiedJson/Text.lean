@@ -54,6 +54,25 @@ def escapeChars : List Char → List Char
   | [] => []
   | c :: cs => escapeChar c ++ escapeChars cs
 
+def escapeCharsTR : List Char → List Char → List Char
+  | [], acc => acc.reverse
+  | c :: cs, acc => escapeCharsTR cs ((escapeChar c).reverseAux acc)
+
+theorem escapeCharsTR_eq :
+    ∀ (cs acc : List Char), escapeCharsTR cs acc = acc.reverse ++ escapeChars cs
+  | [], acc => by simp [escapeCharsTR, escapeChars]
+  | c :: cs, acc => by
+    rw [escapeCharsTR, escapeCharsTR_eq cs, List.reverseAux_eq, List.reverse_append,
+      List.reverse_reverse, List.append_assoc]
+    rfl
+
+def escapeCharsImpl (cs : List Char) : List Char :=
+  escapeCharsTR cs []
+
+@[csimp] theorem escapeChars_eq_impl : @escapeChars = @escapeCharsImpl := by
+  funext cs
+  simp [escapeCharsImpl, escapeCharsTR_eq]
+
 def printStringChars (s : String) : List Char :=
   '"' :: escapeChars s.toList ++ ['"']
 
@@ -81,6 +100,63 @@ def parseStringBody : List Char → Option (List Char × List Char)
       | none => none
       | some (cs, rest') => some (c :: cs, rest')
     else none
+
+def parseStringBodyTR : List Char → List Char → Option (List Char × List Char)
+  | [], _ => none
+  | '"' :: rest, acc => some (acc.reverse, rest)
+  | '\\' :: c :: rest, acc =>
+    let decoded? : Option Char :=
+      if c = '"' then some '"'
+      else if c = '\\' then some '\\'
+      else if c = 'n' then some '\n'
+      else if c = 'r' then some '\r'
+      else if c = 't' then some '\t'
+      else none
+    match decoded? with
+    | none => none
+    | some d => parseStringBodyTR rest (d :: acc)
+  | '\\' :: [], _ => none
+  | c :: rest, acc =>
+    if ' ' ≤ c then parseStringBodyTR rest (c :: acc)
+    else none
+
+theorem parseStringBodyTR_eq (cs acc : List Char) :
+    parseStringBodyTR cs acc =
+      (parseStringBody cs).map fun (out, rest) => (acc.reverse ++ out, rest) := by
+  induction cs, acc using parseStringBodyTR.induct with
+  | case1 _ => rfl
+  | case2 rest acc => simp [parseStringBodyTR, parseStringBody]
+  | case3 c rest acc decoded? hdec =>
+    have hdec' : (if c = '"' then some '"'
+      else if c = '\\' then some '\\'
+      else if c = 'n' then some '\n'
+      else if c = 'r' then some '\r'
+      else if c = 't' then some '\t'
+      else none) = none := hdec
+    simp [parseStringBodyTR, parseStringBody, hdec']
+  | case4 c rest acc decoded? d hdec ih =>
+    have hdec' : (if c = '"' then some '"'
+      else if c = '\\' then some '\\'
+      else if c = 'n' then some '\n'
+      else if c = 'r' then some '\r'
+      else if c = 't' then some '\t'
+      else none) = some d := hdec
+    simp only [parseStringBodyTR, parseStringBody, hdec', ih]
+    cases parseStringBody rest <;> simp [List.append_assoc]
+  | case5 _ => rfl
+  | case6 c rest acc _ _ _ hge ih =>
+    simp only [parseStringBodyTR, parseStringBody, hge, ↓reduceIte, ih]
+    cases parseStringBody rest <;> simp [List.append_assoc]
+  | case7 c rest acc _ _ _ hge =>
+    simp [parseStringBodyTR, parseStringBody, hge]
+
+def parseStringBodyImpl (cs : List Char) : Option (List Char × List Char) :=
+  parseStringBodyTR cs []
+
+@[csimp] theorem parseStringBody_eq_impl : @parseStringBody = @parseStringBodyImpl := by
+  funext cs
+  rw [parseStringBodyImpl, parseStringBodyTR_eq]
+  cases parseStringBody cs <;> rfl
 
 def parseStringChars : List Char → Option (String × List Char)
   | '"' :: rest =>
@@ -138,6 +214,29 @@ def printNatPos (n : Nat) : List Char :=
   if n < 10 then [digitChar n]
   else printNatPos (n / 10) ++ [digitChar (n % 10)]
 termination_by n
+
+def printNatPosTR (n : Nat) (acc : List Char) : List Char :=
+  if n < 10 then digitChar n :: acc
+  else printNatPosTR (n / 10) (digitChar (n % 10) :: acc)
+termination_by n
+
+theorem printNatPosTR_eq (n : Nat) :
+    ∀ (acc : List Char), printNatPosTR n acc = printNatPos n ++ acc := by
+  induction n using Nat.strongRecOn with
+  | ind n ih =>
+    intro acc
+    unfold printNatPosTR printNatPos
+    split
+    · rfl
+    · rw [ih (n / 10) (by omega), List.append_assoc]
+      rfl
+
+def printNatPosImpl (n : Nat) : List Char :=
+  printNatPosTR n []
+
+@[csimp] theorem printNatPos_eq_impl : @printNatPos = @printNatPosImpl := by
+  funext n
+  simp [printNatPosImpl, printNatPosTR_eq]
 
 def printNatChars (n : Nat) : List Char :=
   printNatPos n

@@ -42,42 +42,63 @@ end
 -- Json's BEq compares object bindings, but a custom codec can observe the
 -- underlying tree. Check structural equality, including the cached sizes.
 private abbrev Tree := Std.DTreeMap.Internal.Impl String (fun _ => Json)
-private abbrev Evidence {α : Type} (a b : α) := Option (PLift (a = b))
+
 mutual
-private def sameJson : (a b : Json) → Evidence a b
-  | .null, .null => some ⟨rfl⟩
-  | .num ⟨m, e⟩, .num ⟨n, f⟩ =>
-    if hm : m = n then
-      if he : e = f then some ⟨by cases hm; cases he; rfl⟩ else none
-    else none
-  | .bool b, .bool c => if h : b = c then some ⟨congrArg Json.bool h⟩ else none
-  | .str s, .str t => if h : s = t then some ⟨congrArg Json.str h⟩ else none
-  | .arr ⟨xs⟩, .arr ⟨ys⟩ => do
-    let ⟨h⟩ ← sameList xs ys
-    return ⟨by cases h; rfl⟩
-  | .obj ⟨⟨x⟩⟩, .obj ⟨⟨y⟩⟩ => do
-    let ⟨h⟩ ← sameTree x y
-    return ⟨by cases h; rfl⟩
-  | _, _ => none
-private def sameList : (a b : List Json) → Evidence a b
-  | [], [] => some ⟨rfl⟩
-  | x :: xs, y :: ys => do
-    let ⟨h⟩ ← sameJson x y
-    let ⟨t⟩ ← sameList xs ys
-    return ⟨by cases h; cases t; rfl⟩
-  | _, _ => none
-private def sameTree : (a b : Tree) → Evidence a b
-  | .leaf, .leaf => some ⟨rfl⟩
+private def sameJsonBool : Json → Json → Bool
+  | .null, .null => true
+  | .num ⟨m, e⟩, .num ⟨n, f⟩ => m == n && e == f
+  | .bool b, .bool c => b == c
+  | .str s, .str t => s == t
+  | .arr ⟨xs⟩, .arr ⟨ys⟩ => sameListBool xs ys
+  | .obj ⟨⟨x⟩⟩, .obj ⟨⟨y⟩⟩ => sameTreeBool x y
+  | _, _ => false
+
+private def sameListBool : List Json → List Json → Bool
+  | [], [] => true
+  | x :: xs, y :: ys => sameJsonBool x y && sameListBool xs ys
+  | _, _ => false
+
+private def sameTreeBool : Tree → Tree → Bool
+  | .leaf, .leaf => true
   | .inner n k v l r, .inner m j w a b =>
-    if hn : n = m then
-      if hk : k = j then do
-        let ⟨hv⟩ ← sameJson v w
-        let ⟨hl⟩ ← sameTree l a
-        let ⟨hr⟩ ← sameTree r b
-        return ⟨by cases hn; cases hk; cases hv; cases hl; cases hr; rfl⟩
-      else none
-    else none
-  | _, _ => none
+    n == m && k == j && sameJsonBool v w && sameTreeBool l a && sameTreeBool r b
+  | _, _ => false
+end
+
+mutual
+private theorem sameJsonBool_eq : ∀ {a b : Json}, sameJsonBool a b = true → a = b
+  | .null, .null, _ => rfl
+  | .num ⟨m, e⟩, .num ⟨n, f⟩, h => by
+    simp only [sameJsonBool, Bool.and_eq_true, beq_iff_eq] at h
+    rcases h with ⟨rfl, rfl⟩
+    rfl
+  | .bool b, .bool c, h => by
+    simp only [sameJsonBool, beq_iff_eq] at h
+    exact congrArg Json.bool h
+  | .str s, .str t, h => by
+    simp only [sameJsonBool, beq_iff_eq] at h
+    exact congrArg Json.str h
+  | .arr ⟨xs⟩, .arr ⟨ys⟩, h => by
+    simp only [sameJsonBool] at h
+    cases sameListBool_eq h
+    rfl
+  | .obj ⟨⟨x⟩⟩, .obj ⟨⟨y⟩⟩, h => by
+    simp only [sameJsonBool] at h
+    cases sameTreeBool_eq h
+    rfl
+
+private theorem sameListBool_eq : ∀ {a b : List Json}, sameListBool a b = true → a = b
+  | [], [], _ => rfl
+  | x :: xs, y :: ys, h => by
+    simp only [sameListBool, Bool.and_eq_true] at h
+    rw [sameJsonBool_eq h.1, sameListBool_eq h.2]
+
+private theorem sameTreeBool_eq : ∀ {a b : Tree}, sameTreeBool a b = true → a = b
+  | .leaf, .leaf, _ => rfl
+  | .inner n k v l r, .inner m j w a b, h => by
+    simp only [sameTreeBool, Bool.and_eq_true, beq_iff_eq] at h
+    rcases h with ⟨⟨⟨⟨rfl, rfl⟩, hv⟩, hl⟩, hr⟩
+    rw [sameJsonBool_eq hv, sameTreeBool_eq hl, sameTreeBool_eq hr]
 end
 
 private def interleave {α : Type} : List α → List α → List α
@@ -85,9 +106,29 @@ private def interleave {α : Type} : List α → List α → List α
   | xs, [] => xs
   | x :: xs, y :: ys => x :: y :: interleave xs ys
 
+private def interleaveTR {α : Type} : List α → List α → List α → List α
+  | [], ys, acc => acc.reverseAux ys
+  | xs, [], acc => acc.reverseAux xs
+  | x :: xs, y :: ys, acc => interleaveTR xs ys (y :: x :: acc)
+
+private theorem interleaveTR_eq {α : Type} :
+    ∀ (xs ys acc : List α), interleaveTR xs ys acc = acc.reverse ++ interleave xs ys
+  | [], ys, acc => by simp [interleaveTR, interleave, List.reverseAux_eq]
+  | x :: xs, [], acc => by simp [interleaveTR, interleave, List.reverseAux_eq]
+  | x :: xs, y :: ys, acc => by
+    rw [interleaveTR, interleaveTR_eq xs ys]
+    simp [interleave, List.append_assoc]
+
+private def interleaveImpl {α : Type} (xs ys : List α) : List α :=
+  interleaveTR xs ys []
+
+@[csimp] private theorem interleave_eq_impl : @interleave = @interleaveImpl := by
+  funext α xs ys
+  simp [interleaveImpl, interleaveTR_eq]
+
 -- Replaying sorted keys can change the tree. Insert the root first, then
 -- alternate between the subtrees to keep the prefixes balanced. Correctness
--- never depends on a particular balancing algorithm: sameJson checks the result.
+-- never depends on a particular balancing algorithm: sameJsonBool checks the result.
 mutual
 private def candidate : Json → VJson
   | .null => .null
@@ -104,13 +145,66 @@ private def candidateEntries : Tree → List (String × VJson)
   | .inner _ k v l r => (k, candidate v) :: interleave (candidateEntries l) (candidateEntries r)
 end
 
+mutual
+private def candidateImpl : Json → VJson
+  | .null => .null
+  | .bool b => .bool b
+  | .num n => .ofNumber n
+  | .str s => .str s
+  | .arr ⟨xs⟩ => .arr (candidateListTR xs [])
+  | .obj ⟨⟨t⟩⟩ => .obj (candidateEntriesImpl t)
+
+private def candidateListTR : List Json → List VJson → List VJson
+  | [], acc => acc.reverse
+  | x :: xs, acc => candidateListTR xs (candidateImpl x :: acc)
+
+private def candidateEntriesImpl : Tree → List (String × VJson)
+  | .leaf => []
+  | .inner _ k v l r =>
+    (k, candidateImpl v) :: interleave (candidateEntriesImpl l) (candidateEntriesImpl r)
+end
+
+mutual
+private theorem candidateImpl_eq : ∀ (j : Json), candidateImpl j = candidate j
+  | .null | .bool _ | .num _ | .str _ => rfl
+  | .arr ⟨xs⟩ => by simp [candidateImpl, candidate, candidateListTR_eq xs []]
+  | .obj ⟨⟨t⟩⟩ => by simp [candidateImpl, candidate, candidateEntriesImpl_eq t]
+
+private theorem candidateListTR_eq :
+    ∀ (xs : List Json) (acc : List VJson),
+      candidateListTR xs acc = acc.reverse ++ candidateList xs
+  | [], acc => by simp [candidateListTR, candidateList]
+  | x :: xs, acc => by
+    rw [candidateListTR, candidateListTR_eq xs, candidateImpl_eq x]
+    simp [candidateList, List.append_assoc]
+
+private theorem candidateEntriesImpl_eq :
+    ∀ (t : Tree), candidateEntriesImpl t = candidateEntries t
+  | .leaf => rfl
+  | .inner _ k v l r => by
+    simp [candidateEntriesImpl, candidateEntries, candidateImpl_eq v,
+      candidateEntriesImpl_eq l, candidateEntriesImpl_eq r]
+end
+
+private def candidateListImpl (xs : List Json) : List VJson :=
+  candidateListTR xs []
+
+@[csimp] private theorem candidate_eq_impl : @candidate = @candidateImpl := by
+  funext j
+  exact (candidateImpl_eq j).symm
+
+@[csimp] private theorem candidateList_eq_impl : @candidateList = @candidateListImpl := by
+  funext xs
+  simp [candidateListImpl, candidateListTR_eq]
+
 /-- A supported representation with the exact same JSON value. Returns none
 if a string or key is unsupported or the object structure cannot be reproduced. -/
-def ofJson? (j : Json) : Option { v : VJson // v.Supported ∧ v.toJson = j } := do
+def ofJson? (j : Json) : Option { v : VJson // v.Supported ∧ v.toJson = j } :=
   let v := candidate j
   if h : v.isSupported then
-    let ⟨he⟩ ← sameJson v.toJson j
-    return ⟨v, (VJson.isSupported_iff v).mp h, he⟩
+    if he : sameJsonBool v.toJson j then
+      some ⟨v, (VJson.isSupported_iff v).mp h, sameJsonBool_eq he⟩
+    else none
   else none
 
 /-- Compact JSON text for the verified parser. Object key order is unspecified. -/

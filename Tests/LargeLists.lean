@@ -1,8 +1,14 @@
 import Tests.Support
+import Leandantic.Certified
 
 open Leandantic
+open scoped Leandantic.Syntax
 
 namespace Tests.LargeLists
+
+model LargeVerifiedPayload (derive := true) where
+  text : String := ""
+  items : List Nat := []
 
 def run (ref : IO.Ref Stats) : IO Unit := do
   IO.println "== input protection: Codec.nat on direct Json values =="
@@ -28,5 +34,22 @@ def run (ref : IO.Ref Stats) : IO Unit := do
   check ref "long list: values decoded in order"
     (match (Codec.list Codec.nat).decode #[] good with
       | .ok l => l.length == n && l.head? == some 0 && l.getLast? == some (n - 1) | .err _ => false)
+
+  IO.println "== large verified JSON round-trip (tail-recursive printer, parser, and equality check) =="
+  let bigStr := String.ofList ('"' :: '\n' :: List.replicate 199996 'a' ++ ['\\', '\t'])
+  let strPayload : LargeVerifiedPayload := { text := bigStr }
+  check ref "verified json: 200k-char string round-trips without stack overflow"
+    ((Model.dumpVerified? strPayload).any fun wire =>
+      match VerifiedJson.validateVerified (α := LargeVerifiedPayload) wire with
+      | .ok out => out.text.length == 200000 && out == strPayload
+      | .error _ => false)
+  let bigItems := List.range 100000
+  let arrPayload : LargeVerifiedPayload := { items := bigItems }
+  check ref "verified json: 100k-element array round-trips without stack overflow"
+    ((Model.dumpVerified? arrPayload).any fun wire =>
+      match VerifiedJson.validateVerified (α := LargeVerifiedPayload) wire with
+      | .ok out =>
+        out.items.length == 100000 && out.items.head? == some 0 && out.items.getLast? == some 99999
+      | .error _ => false)
 
 end Tests.LargeLists

@@ -73,6 +73,67 @@ where
     | [] => []
     | (k, v) :: kvs => (k, v.toJson) :: toJsonEntries kvs
 
+mutual
+def VJson.toJsonImpl : VJson → Json
+  | .null => .null
+  | .bool b => .bool b
+  | .nat n => .num ⟨Int.ofNat n, 0⟩
+  | .neg n => .num ⟨Int.negSucc n, 0⟩
+  | .decimal m k => .num ⟨m, k + 1⟩
+  | .str s => .str s
+  | .arr xs => .arr (toJsonListTR xs []).toArray
+  | .obj kvs => Json.mkObj (toJsonEntriesTR kvs [])
+
+def toJsonListTR : List VJson → List Json → List Json
+  | [], acc => acc.reverse
+  | x :: xs, acc => toJsonListTR xs (x.toJsonImpl :: acc)
+
+def toJsonEntriesTR : List (String × VJson) → List (String × Json) → List (String × Json)
+  | [], acc => acc.reverse
+  | (k, v) :: kvs, acc => toJsonEntriesTR kvs ((k, v.toJsonImpl) :: acc)
+end
+
+mutual
+theorem VJson.toJsonImpl_eq : ∀ (v : VJson), v.toJsonImpl = v.toJson
+  | .null | .bool _ | .nat _ | .neg _ | .decimal _ _ | .str _ => rfl
+  | .arr xs => by simp [VJson.toJsonImpl, VJson.toJson, toJsonListTR_eq xs []]
+  | .obj kvs => by simp [VJson.toJsonImpl, VJson.toJson, toJsonEntriesTR_eq kvs []]
+
+theorem toJsonListTR_eq :
+    ∀ (xs : List VJson) (acc : List Json),
+      toJsonListTR xs acc = acc.reverse ++ VJson.toJson.toJsonList xs
+  | [], acc => by simp [toJsonListTR, VJson.toJson.toJsonList]
+  | x :: xs, acc => by
+    rw [toJsonListTR, toJsonListTR_eq xs, VJson.toJsonImpl_eq x]
+    simp [VJson.toJson.toJsonList, List.append_assoc]
+
+theorem toJsonEntriesTR_eq :
+    ∀ (kvs : List (String × VJson)) (acc : List (String × Json)),
+      toJsonEntriesTR kvs acc = acc.reverse ++ VJson.toJson.toJsonEntries kvs
+  | [], acc => by simp [toJsonEntriesTR, VJson.toJson.toJsonEntries]
+  | (k, v) :: kvs, acc => by
+    rw [toJsonEntriesTR, toJsonEntriesTR_eq kvs, VJson.toJsonImpl_eq v]
+    simp [VJson.toJson.toJsonEntries, List.append_assoc]
+end
+
+def toJsonListImpl (xs : List VJson) : List Json :=
+  toJsonListTR xs []
+
+def toJsonEntriesImpl (kvs : List (String × VJson)) : List (String × Json) :=
+  toJsonEntriesTR kvs []
+
+@[csimp] theorem VJson.toJson_eq_impl : @VJson.toJson = @VJson.toJsonImpl := by
+  funext v
+  exact (VJson.toJsonImpl_eq v).symm
+
+@[csimp] theorem VJson.toJsonList_eq_impl : @VJson.toJson.toJsonList = @toJsonListImpl := by
+  funext xs
+  simp [toJsonListImpl, toJsonListTR_eq]
+
+@[csimp] theorem VJson.toJsonEntries_eq_impl : @VJson.toJson.toJsonEntries = @toJsonEntriesImpl := by
+  funext kvs
+  simp [toJsonEntriesImpl, toJsonEntriesTR_eq]
+
 /-- Every string and object key inside `v` consists of `SafeChar`s. -/
 def VJson.Supported : VJson → Prop
   | .null => True
@@ -184,6 +245,91 @@ where
     | [(k, v)] => printStringChars k ++ ':' :: printChars v
     | (k, v) :: p :: rest =>
       printStringChars k ++ ':' :: printChars v ++ ',' :: printObjChars (p :: rest)
+
+mutual
+def printCharsAcc : VJson → List Char → List Char
+  | .null, acc => 'l' :: 'l' :: 'u' :: 'n' :: acc
+  | .bool true, acc => 'e' :: 'u' :: 'r' :: 't' :: acc
+  | .bool false, acc => 'e' :: 's' :: 'l' :: 'a' :: 'f' :: acc
+  | .nat n, acc => (printNatChars n).reverseAux acc
+  | .neg n, acc => (printIntChars (.negSucc n)).reverseAux acc
+  | .decimal m k, acc =>
+    (printNatChars (k + 1)).reverseAux ('-' :: 'e' :: (printIntChars m).reverseAux acc)
+  | .str s, acc => (printStringChars s).reverseAux acc
+  | .arr xs, acc => ']' :: printArrCharsTR xs ('[' :: acc)
+  | .obj kvs, acc => '}' :: printObjCharsTR kvs ('{' :: acc)
+
+def printArrCharsTR : List VJson → List Char → List Char
+  | [], acc => acc
+  | [x], acc => printCharsAcc x acc
+  | x :: y :: rest, acc => printArrCharsTR (y :: rest) (',' :: printCharsAcc x acc)
+
+def printObjCharsTR : List (String × VJson) → List Char → List Char
+  | [], acc => acc
+  | [(k, v)], acc => printCharsAcc v (':' :: (printStringChars k).reverseAux acc)
+  | (k, v) :: p :: rest, acc =>
+    printObjCharsTR (p :: rest) (',' :: printCharsAcc v (':' :: (printStringChars k).reverseAux acc))
+end
+
+mutual
+theorem printCharsAcc_eq :
+    ∀ (v : VJson) (acc : List Char), printCharsAcc v acc = (printChars v).reverse ++ acc
+  | .null, acc => rfl
+  | .bool true, acc => rfl
+  | .bool false, acc => rfl
+  | .nat n, acc => by simp [printCharsAcc, printChars, List.reverseAux_eq]
+  | .neg n, acc => by simp [printCharsAcc, printChars, List.reverseAux_eq]
+  | .decimal m k, acc => by
+    simp [printCharsAcc, printChars, List.reverseAux_eq, List.reverse_append, List.append_assoc]
+  | .str s, acc => by simp [printCharsAcc, printChars, List.reverseAux_eq]
+  | .arr xs, acc => by
+    simp [printCharsAcc, printChars, printArrCharsTR_eq xs ('[' :: acc),
+      List.reverse_append, List.append_assoc]
+  | .obj kvs, acc => by
+    simp [printCharsAcc, printChars, printObjCharsTR_eq kvs ('{' :: acc),
+      List.reverse_append, List.append_assoc]
+
+theorem printArrCharsTR_eq :
+    ∀ (xs : List VJson) (acc : List Char),
+      printArrCharsTR xs acc = (printChars.printArrChars xs).reverse ++ acc
+  | [], acc => by simp [printArrCharsTR, printChars.printArrChars]
+  | [x], acc => by simp [printArrCharsTR, printChars.printArrChars, printCharsAcc_eq x acc]
+  | x :: y :: rest, acc => by
+    rw [printArrCharsTR, printArrCharsTR_eq (y :: rest), printCharsAcc_eq x]
+    simp [printChars.printArrChars, List.reverse_append, List.append_assoc]
+
+theorem printObjCharsTR_eq :
+    ∀ (kvs : List (String × VJson)) (acc : List Char),
+      printObjCharsTR kvs acc = (printChars.printObjChars kvs).reverse ++ acc
+  | [], acc => by simp [printObjCharsTR, printChars.printObjChars]
+  | [(k, v)], acc => by
+    simp [printObjCharsTR, printChars.printObjChars, printCharsAcc_eq v,
+      List.reverseAux_eq, List.reverse_append, List.append_assoc]
+  | (k, v) :: p :: rest, acc => by
+    rw [printObjCharsTR, printObjCharsTR_eq (p :: rest), printCharsAcc_eq v]
+    simp [printChars.printObjChars, List.reverseAux_eq, List.reverse_append, List.append_assoc]
+end
+
+def printCharsImpl (v : VJson) : List Char :=
+  (printCharsAcc v []).reverse
+
+def printArrCharsImpl (xs : List VJson) : List Char :=
+  (printArrCharsTR xs []).reverse
+
+def printObjCharsImpl (kvs : List (String × VJson)) : List Char :=
+  (printObjCharsTR kvs []).reverse
+
+@[csimp] theorem printChars_eq_impl : @printChars = @printCharsImpl := by
+  funext v
+  simp [printCharsImpl, printCharsAcc_eq]
+
+@[csimp] theorem printArrChars_eq_impl : @printChars.printArrChars = @printArrCharsImpl := by
+  funext xs
+  simp [printArrCharsImpl, printArrCharsTR_eq]
+
+@[csimp] theorem printObjChars_eq_impl : @printChars.printObjChars = @printObjCharsImpl := by
+  funext kvs
+  simp [printObjCharsImpl, printObjCharsTR_eq]
 
 /-- Total, fuel-bounded verified JSON parser. -/
 def parseFuel : Nat → List Char → Option (VJson × List Char)
