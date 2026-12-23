@@ -5,8 +5,11 @@
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
     flake-parts.url = "github:hercules-ci/flake-parts";
     treefmt-nix.url = "github:numtide/treefmt-nix";
+    treefmt-nix.inputs.nixpkgs.follows = "nixpkgs";
     leankeel.url = "github:conao3/rust-leankeel";
     leankeel.inputs.nixpkgs.follows = "nixpkgs";
+    leankeel.inputs.flake-parts.follows = "flake-parts";
+    leankeel.inputs.treefmt-nix.follows = "treefmt-nix";
   };
 
   outputs =
@@ -27,6 +30,17 @@
           ...
         }:
         let
+          rootToolchain = pkgs.lib.strings.trim (builtins.readFile ./lean-toolchain);
+          auditToolchain = pkgs.lib.strings.trim (builtins.readFile ./audit/lean-toolchain);
+          expectedToolchain = "leanprover/lean4:v${pkgs.lean4.version}";
+          checkedLean4 =
+            assert pkgs.lib.assertMsg (
+              rootToolchain == auditToolchain
+            ) "lean-toolchain (${rootToolchain}) and audit/lean-toolchain (${auditToolchain}) must match";
+            assert pkgs.lib.assertMsg (
+              rootToolchain == expectedToolchain
+            ) "lean-toolchain (${rootToolchain}) must match pkgs.lean4 (${expectedToolchain})";
+            pkgs.lean4;
           leankeel = inputs.leankeel.packages.${system}.default;
           src = pkgs.lib.fileset.toSource {
             root = ./.;
@@ -51,19 +65,25 @@
             pname = "leandantic";
             inherit (builtins.fromTOML (builtins.readFile ./lakefile.toml)) version;
             inherit src;
-            nativeBuildInputs = [ pkgs.lean4 ];
+            nativeBuildInputs = [ checkedLean4 ];
+            doCheck = true;
             buildPhase = ''
               runHook preBuild
               export HOME="$TMPDIR" LEAN_NUM_THREADS="$NIX_BUILD_CORES"
               lake build --wfail Leandantic Examples leandantic-demo leandantic_test
-              lake test
               runHook postBuild
+            '';
+            checkPhase = ''
+              runHook preCheck
+              export HOME="$TMPDIR" LEAN_NUM_THREADS="$NIX_BUILD_CORES"
+              lake test
+              runHook postCheck
             '';
             installPhase = ''
               runHook preInstall
               mkdir -p "$out/bin" "$out/share/leandantic"
               cp .lake/build/bin/leandantic-demo "$out/bin/"
-              cp -r ./* "$out/share/leandantic/"
+              cp -r Leandantic Leandantic.lean lakefile.toml lake-manifest.json lean-toolchain README.md LICENSE "$out/share/leandantic/"
               runHook postInstall
             '';
             meta = {
@@ -73,6 +93,8 @@
             };
           };
 
+          checks.default = config.packages.default;
+
           treefmt = {
             projectRootFile = "flake.nix";
             programs.nixfmt.enable = true;
@@ -80,7 +102,7 @@
 
           devShells.default = pkgs.mkShell {
             packages = [
-              pkgs.lean4
+              checkedLean4
               pkgs.gnumake
               pkgs.python3
               leankeel

@@ -13,7 +13,7 @@ cp -R LICENSE README.md Leandantic Leandantic.lean lakefile.toml lake-manifest.j
 cp scripts/consumer/Consumer.lean scripts/consumer/lakefile.toml lean-toolchain "$work/consumer/"
 cd "$work/consumer"
 lake build --wfail
-lake env lean Consumer.lean
+lake env lean -DwarningAsError=true Consumer.lean
 dep="../lean-leandantic/.lake/build"
 test -f "$dep/lib/lean/Leandantic.olean"
 test ! -e "$dep/lib/lean/Examples.olean"

@@ -1,5 +1,5 @@
 # Run in the pinned shell with nix develop -c make check.
-LEAN_SOURCES := Leandantic.lean Leandantic Examples.lean Examples Main.lean ReadmeDemo.lean Verify.lean Tests.lean Tests
+LEAN_SOURCES := Leandantic.lean Leandantic Examples.lean Examples Main.lean ReadmeDemo.lean Verify.lean Tests.lean Tests scripts/Audit.lean scripts/consumer/Consumer.lean
 
 .PHONY: build test format format-check keel check audit
 
@@ -16,11 +16,11 @@ format-check:
 	treefmt --ci
 
 keel: build
-	leankeel --output text source check-source --config leankeel.toml --paths $(LEAN_SOURCES)
+	leankeel --output text source check-source --project-dir . --config leankeel.toml --paths $(LEAN_SOURCES)
 
 check: format-check keel
 	bash scripts/check.sh --built
 
-# Keep Plausible and leanassay out of the library and its ordinary CI.
+# Keep Plausible and leanassay out of the library and its ordinary package build.
 audit:
 	lake -d audit build --wfail
