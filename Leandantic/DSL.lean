@@ -4,25 +4,36 @@ import Leandantic.StringMap
 import Leandantic.Formats
 
 /-!
-# `leandantic_model`: declare a model once
+# `model` and `leandantic_model`: declare a model once
+
+Enable `model` with `open scoped Leandantic.Syntax` (or use `leandantic_model`
+directly without opening the syntax namespace):
 
 ```
-leandantic_model User where
-  name  : Codec.string
-  age   : Codec.nat.atLeast 18
-  admin : Codec.bool := false
+open scoped Leandantic.Syntax
+
+model User (derive := true) where
+  name  : String (minLength := 1)
+  age   : Nat (ge := 18) (le := 120)
+  admin : Bool := false
 ```
 
 Optional features on the same declaration:
-- **Aliases**: `firstName as "first_name" : Codec.string` (controls input key,
-  output key, error location, and JSON Schema property name; duplicate keys are
+- **Type shorthand and explicit codecs**: `DefaultCodec`-backed types (`String`,
+  `Nat`, `Int`, `Bool`, `Lean.JsonNumber`, nested models, `List`, `Option`,
+  `StringMap`) with optional `(ge := ...)`, `(le := ...)`, `(minLength := ...)`,
+  `(maxLength := ...)` bounds, or explicit `Codec` expressions.
+- **Aliases**: `firstName as "first_name" : String` (controls input key, output
+  key, error location, and JSON Schema property name; duplicate keys are
   rejected at compile time).
-- **Model options**: `(strict := true)`, `(extra := .forbid)`, or both.
-- **Cross-field checks**: `where "code" : (fun m => ...) => "message"` clauses after
-  fields. Models whose fields have unconditional laws and which have no `where` checks get a `LawfulModel` instance;
-  models with `where` get proof-carrying validation (`validateJsonChecked`) and
-  conditional round-trip (`validate_dumpJsonValue_of_valid`), reflecting the
-  proof boundary when a check is not carried in the structure's type.
+- **Model options**: `(strict := true)`, `(extra := .forbid)`, `(derive := true)`
+  (deriving `Repr` and `BEq`), or any combination.
+- **Cross-field checks**: `where "code" [at field] : (fun m => ...) => "message"`
+  clauses after fields (`at field` attaches errors to that field's wire key).
+  Models whose fields have unconditional laws and no `where` checks get a
+  `LawfulModel` instance; models with `where` get proof-carrying validation
+  (`validateChecked`, `validateJsonChecked`) and conditional round-trip
+  (`validate_dumpJsonValue_of_valid`).
 -/
 
 namespace Leandantic

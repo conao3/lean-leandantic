@@ -1,7 +1,10 @@
 import Leandantic
 
 /-!
-# Example: `User`
+# Example: `User` (low-level `ObjCodec`)
+
+Hand-written `structure` and `ObjCodec` definition corresponding to the `model`
+DSL used in `ReadmeDemo.lean` and `Examples/Stay.lean`.
 
 * `name`  : string
 * `age`   : natural number `>= 18`; the string `"24"` is coerced to `24`

@@ -55,8 +55,9 @@ model User (derive := true) where
   age : Nat (ge := 18) (le := 120)
   admin : Bool := false
 
+/-- info: Except.ok { name := "Ada", age := 36, admin := false } -/
+#guard_msgs in
 #eval User.validateJson r#"{"name":"Ada","age":"36"}"#
--- Except.ok { name := "Ada", age := 36, admin := false }
 
 example (u : User) : 18 ≤ u.age.val ∧ u.age.val ≤ 120 := u.age.property
 
@@ -69,7 +70,7 @@ The first example accepts a quoted number and fills in a default. Every
 `User` carries both age bounds. The last theorem proves that whenever the
 verified encoder returns text, validating that text recovers exactly the
 original user. You can [try it locally](#use-a-local-checkout-from-lake)
-with Lean 4.35.0 and no package dependencies.
+with the Lean version in `lean-toolchain` and no package dependencies.
 
 ## Cross-field checks
 
@@ -137,7 +138,7 @@ the wire. Both encode as JSON null. Its conditional law excludes `some none`.
 |---|---|---|
 | `Codec.int` | Signed, arbitrary-size integer number with stored exponent zero. Lax mode also accepts integer strings. | `integer` |
 | `Codec.decimal` | Exact base-ten `Lean.JsonNumber`, preserving mantissa and exponent on JSON values. No binary floating point or string coercion. | `number` |
-| `Codec.date` | Gregorian YYYY-MM-DD, years 0001–9999, with leap-year checks. | `string`, format `date` |
+| `Codec.date` | Gregorian YYYY-MM-DD, years 0001 to 9999, with leap-year checks. | `string`, format `date` |
 | `Codec.time` | Local HH:MM:SS. No leap seconds, offset or fractional seconds. | `string` with clock pattern |
 | `Codec.dateTime` | UTC YYYY-MM-DDTHH:MM:SSZ, using the same calendar and clock checks. | format `date-time` and UTC pattern |
 | `Codec.uuid` | Five hex groups (8-4-4-4-12), either case, original spelling retained. No version/variant restriction. | format `uuid` |
@@ -156,6 +157,7 @@ key, under the actual hypothesis `kv.2.a < kv.2.b`.
 
 For example, invalid name, age, and admin fields are reported together.
 
+<!-- example:error-report -->
 ```
 3 validation errors for User
 name
@@ -174,9 +176,9 @@ as `members[1].age` or `tags[1]`, using aliased wire keys whenever aliases are c
 
 ## Input limits and duplicate keys
 
-Before parsing, JSON text is limited to 8 MiB of UTF-8, depth 128, 4,096 mantissa
-digits per number (both integer and fractional parts), and exponent magnitude 400
-by default. Override these with `T.validateJsonWith` and a `JsonLimits` record. The
+Before parsing, JSON text is limited to 8 MiB of UTF-8, depth 128, 4,096 digits in
+total across the integer and fractional parts of each number, and exponent
+magnitude 400 by default. Override these with `T.validateJsonWith` and a `JsonLimits` record. The
 guard walks the string without building a list of characters. Quoted content
 doesn't count toward the numeric or nesting limits. Built-in lax Nat and Int
 coercions separately cap quoted integers at 4,096 digits (excluding the Int
@@ -193,7 +195,7 @@ The limit and parse-error responses never retain or echo the original text.
 `ErrorDetail.loc` is the structured path. `renderPath` preserves simple names such
 as `members[1].age`. Ambiguous keys use quotes, e.g. `map["a.b"][1]`. The
 `ErrorDetail.pointer` accessor returns an RFC 6901 JSON Pointer independently
-of the human display. `ErrorDetail.toJson` keeps its existing field structure.
+of the human display. `ErrorDetail.toJson` emits `loc` as an array of path segments alongside `code` and `msg`.
 
 ## Round-trip guarantees
 
@@ -226,6 +228,27 @@ with a value-level round-trip proof. A successful dump alone does not certify
 cross-field checks. [Executable examples](Tests/Certified.lean) cover both
 kinds of models and top-level adapters.
 
+### Trusted boundary
+
+The Lean kernel checks the round-trip and specification theorems above. The
+following parts remain runtime behavior covered by tests and mutation audits
+rather than end-to-end string theorems:
+
+- Standard string path (`validateJson`, `dumpJson`): `Lean.Json.parse` and
+  `JsonOutput.render` are partial functions; `Model.validateJsonWith_dumpJson_of`
+  takes successful `JsonLimits.scan` and `Lean.Json.parse` reconstruction as
+  explicit hypotheses.
+- Pre-parse guards (`JsonLimits.scan`) and duplicate-key rejection
+  (`JsonInputOptions.parse` with `rejectDuplicateKeys := true`).
+- General JSON syntax outside the `VerifiedJson` grammar (unquoted whitespace,
+  `\uXXXX` escapes, positive or zero exponents, and raw control characters),
+  plus input-size and duplicate-key policies skipped by `validateVerified`.
+- JSON Schema Draft 2020-12 projection (`jsonSchema`): describes canonical wire
+  types and structural keywords, while lax coercions, arbitrary `Codec.refine`
+  predicates, and cross-field `where` checks are enforced by the Lean validator.
+- Lean compiler, runtime, and standard library primitives (`String`, UTF-8
+  encoding, and `Std.TreeMap`).
+
 ## JSON Schema and custom codecs
 
 `User.jsonSchema` returns a Draft 2020-12 JSON value. `User.jsonSchemaString`
@@ -243,7 +266,7 @@ options. For hand-written structures see [User](Examples/User.lean) and
 ## Use a local checkout from Lake
 
 Place the checkout beside the consumer project as `../lean-leandantic`. Use the
-same `lean-toolchain` file in both projects (Lean 4.35.0). In the consumer's
+same `lean-toolchain` file in both projects. In the consumer's
 `lakefile.toml`, set the dependency path as shown below.
 
 <!-- example:local-dependency -->
@@ -265,10 +288,11 @@ Save the following code as `Consumer.lean`.
 ```lean
 import Leandantic
 open Leandantic
+open scoped Leandantic.Syntax
 
-leandantic_model Customer where
+model Customer where
   id : Nat
-  name : Codec.string.minLength 1
+  name : String (minLength := 1)
 
 abbrev customers := TypeAdapter.ofType (List Customer)
 
@@ -279,19 +303,19 @@ example (xs : List Customer) : customers.validate (customers.dumpJsonValue xs) =
 ```
 
 Run `lake build` from the consumer project. Importing `Leandantic` does not
-import the upstream demo, examples, or tests. No package publication is assumed.
+import the upstream demo, examples, or tests. The library is not published on
+Reservoir; depend on it by Git URL or local path.
 
 ## Build and test
 
-Run `bash scripts/check.sh` with Lean 4.35.0, Bash and Python 3. It builds
-the library and examples, runs the tests, checks each imported `Leandantic`
-declaration for transitive dependencies on axioms outside `propext`,
-`Classical.choice` and `Quot.sound`, and checks selected generated proofs.
-It also runs the README examples and builds a separate Lake consumer.
-The pinned Nix environment also checks formatting and runs leankeel.
-CI runs `nix develop -c make check` and `nix build`. Run `nix run` for the demo.
-Use `nix develop -c make audit` separately to test whether the theorems catch
-changes to decimal conversion.
+Run `bash scripts/check.sh` with the Lean version in `lean-toolchain`, Bash
+and Python 3. It builds the library and examples, runs the tests, checks
+README examples and output blocks, and builds a separate Lake consumer.
+The pinned Nix environment also checks Nix formatting and runs leankeel.
+CI runs `nix develop -c make check`, `nix build` and `nix develop -c make audit`.
+Run `nix run` for the demo. Use `nix develop -c make audit` locally to run the
+leanassay mutation checks against decimal conversion, format validators and
+JSON number rendering.
 
 ```sh
 lake build

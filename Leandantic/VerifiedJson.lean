@@ -9,9 +9,8 @@ input limits. This module proves a separate string round trip with a total
 parser and printer.
 
 This module provides a **total** JSON AST (`VJson`), printer (`print`), and
-parser (`parse`) with **no new axioms** (only Lean's standard axioms `propext`,
-`Classical.choice`, and `Quot.sound`), covering the fragment of `Lean.Json` values
-produced by Leandantic models:
+parser (`parse`) covering the fragment of `Lean.Json` values produced by
+Leandantic models:
 - `null`
 - `Bool` (`true`, `false`)
 - all exact `JsonNumber` values, using signed integers for scale zero and
@@ -714,8 +713,7 @@ theorem parseJson_print (v : VJson) (h : v.Supported) :
   rw [parseJson_print _ (VJson.supported_ofNumber n), VJson.toJson_ofNumber]
 
 /-- End-to-end string-level validation round-trip for any `LawfulModel` whose
-    `dumpJsonValue a` is represented by a `Supported` `VJson`. Zero axioms beyond
-    standard Lean (`propext`, `Classical.choice`, `Quot.sound`). -/
+    `dumpJsonValue a` is represented by a `Supported` `VJson`. -/
 theorem validateVerified_of_dumpJsonValue {α : Type} [Model α] [LawfulModel α]
     (a : α) (v : VJson) (hsup : v.Supported) (heq : v.toJson = Model.dumpJsonValue a) :
     validateVerified (α := α) (print v) = .ok a := by

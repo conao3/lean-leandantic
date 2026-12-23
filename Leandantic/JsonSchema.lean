@@ -8,14 +8,18 @@ declarations so validation and schema generation stay in sync.
 
 ## Supported semantics and limitations
 
-- Primitive types map to `"string"`, `"integer"` (with `"minimum": 0` for `Nat`),
-  and `"boolean"`.
-- Lax codecs (`Codec.nat`, `Codec.bool`) accept coerced string inputs (`"24"`,
-  `"true"`) at runtime; the generated schema describes the canonical JSON type
-  (matching strict mode and dumped output).
+- Primitive types map to `"string"`, `"integer"` (with `"minimum": 0` for `Nat`,
+  unbounded for `Codec.int`), `"number"` (`Codec.decimal`), and `"boolean"`.
+- Formatted strings (`Codec.date`, `Codec.time`, `Codec.dateTime`, `Codec.uuid`,
+  `Codec.email`) emit `"type": "string"` with `"format"` and/or `"pattern"`
+  keywords; `Codec.enumString` emits `"type": "string"` with deduplicated `"enum"`.
+- Lax codecs (`Codec.nat`, `Codec.int`, `Codec.bool`) accept coerced string
+  inputs (`"24"`, `"true"`) at runtime; the generated schema describes the
+  canonical JSON type (matching strict mode and dumped output).
 - Numeric and string bounds (`.atLeast`, `.atMost`, `.minLength`, `.maxLength`)
   map to `"minimum"`, `"maximum"`, `"minLength"`, `"maxLength"`.
-- `Codec.list` maps to `"type": "array"` with `"items"`.
+- `Codec.list` maps to `"type": "array"` with `"items"`; `Codec.stringMap` maps
+  to `"type": "object"` with `"additionalProperties"` set to the value schema.
 - `Codec.option` maps to `"anyOf": [<inner>, {"type": "null"}]`.
 - `Codec.model` inlines the nested object schema (`title`, `type`, `properties`,
   `required`, `additionalProperties`).
@@ -46,7 +50,8 @@ def array (items : Json) : Json :=
 def nullable (inner : Json) : Json :=
   Json.mkObj [("anyOf", .arr #[inner, Json.mkObj [("type", .str "null")]])]
 
-/-- Set or update a key on a JSON object schema. -/
+/-- Set or update a key on a JSON object schema. Non-object schemas (such as
+boolean schemas or arrays) are returned unchanged. -/
 def setProp (k : String) (v : Json) : Json → Json
   | .obj kvs => .obj (kvs.insert k v)
   | j => j

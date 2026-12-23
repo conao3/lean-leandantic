@@ -7,8 +7,9 @@ model User (derive := true) where
   age : Nat (ge := 18) (le := 120)
   admin : Bool := false
 
+/-- info: Except.ok { name := "Ada", age := 36, admin := false } -/
+#guard_msgs in
 #eval User.validateJson r#"{"name":"Ada","age":"36"}"#
--- Except.ok { name := "Ada", age := 36, admin := false }
 
 example (u : User) : 18 ≤ u.age.val ∧ u.age.val ≤ 120 := u.age.property
 

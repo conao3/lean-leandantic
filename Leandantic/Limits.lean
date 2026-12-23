@@ -20,7 +20,7 @@ structure JsonLimits where
   maxExponent : Nat := 400
   /-- Maximum UTF-8 bytes, including quotes, escapes, and whitespace. -/
   maxBytes : Nat := 8 * 1024 * 1024
-  /-- Maximum digits in the integer and fractional parts of one numeric token. -/
+  /-- Maximum digits in total across the integer and fractional parts of one numeric token. -/
   maxMantissaDigits : Nat := 4096
   deriving Repr, Inhabited
 

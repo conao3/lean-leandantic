@@ -225,8 +225,9 @@ theorem decodeAtStrict_dumpJsonValue (a : α) (p : Path) :
 theorem validate_dumpJsonValue (a : α) : validate (dumpJsonValue a) = .ok a := by
   simp only [validate, decodeAt_dumpJsonValue, Validated.toExcept]
 
-/-- Dumping a validated value gives back the very same JSON, so
-`validate ∘ dumpJsonValue ∘ validate` agrees with `validate`. -/
+/-- Re-validating the canonical JSON produced by `dumpJsonValue a` returns the
+same `.ok a` result as the initial `validate j` call (even when `j` used lax
+coercions, omitted defaulted fields, or included ignored extra keys). -/
 theorem validate_eq_ok_dump {j : Json} {a : α} (h : validate j = .ok a) :
     validate (dumpJsonValue a) = validate (α := α) j := by
   rw [h, validate_dumpJsonValue]
@@ -313,7 +314,7 @@ theorem validate_rejects_unknown (kvs : Std.TreeMap.Raw String Json compare) (hw
 /-- The runtime parser and renderer are partial. The string theorem requires
 1. `hlim`: `lim.scan (dumpJson a) = none` (the dumped JSON fits within `lim`), and
 2. `hparse`: `Lean.Json.parse (dumpJson a) = .ok (dumpJsonValue a)`.
-For a kernel-verified string round trip with no parser/printer assumption and no new axioms, see
+For a total string round trip without parser or printer hypotheses, see
 `Leandantic.VerifiedJson`. -/
 theorem validateJsonWith_dumpJson_of (lim : JsonLimits) (a : α)
     (hlim : lim.scan (dumpJson a) = none)
@@ -360,7 +361,8 @@ macro "leandantic_lawful " s:ident : tactic => `(tactic| (
     leandantic_local))
 
 /-- `derive_leandantic T` adds `T.validate`, `T.validateJson`, `T.validateJsonWith`,
-`T.dumpJsonValue`, `T.dumpJson`, `T.jsonSchema` and `T.jsonSchemaString`. -/
+`T.validateJsonWithOptions`, `T.dumpJsonValue`, `T.dumpJson`, `T.jsonSchema` and
+`T.jsonSchemaString`. -/
 macro "derive_leandantic " t:ident : command => do
   let mk (s : Name) := mkIdent (t.getId ++ s)
   `(def $(mk `validate) (j : Lean.Json) : Except Leandantic.ValidationError $t :=

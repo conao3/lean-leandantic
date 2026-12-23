@@ -1,9 +1,10 @@
 import Leandantic
 open Leandantic
+open scoped Leandantic.Syntax
 
-leandantic_model Customer where
+model Customer where
   id : Nat
-  name : Codec.string.minLength 1
+  name : String (minLength := 1)
 
 abbrev customers := TypeAdapter.ofType (List Customer)
 
