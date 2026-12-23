@@ -234,3 +234,17 @@ end RefinedCombinatorModel
 
 #print axioms RefinedCombinatorModel.orderedPairLawful
 #print axioms RefinedCombinatorModel.orderedPair_roundtrip
+
+#print axioms Leandantic.Codec.Format.date_eq_iff
+#print axioms Leandantic.Codec.Format.date_iff
+#print axioms Leandantic.Codec.Format.time_eq_iff
+#print axioms Leandantic.Codec.Format.time_iff
+#print axioms Leandantic.Codec.Format.dateTime_eq_iff
+#print axioms Leandantic.Codec.Format.dateTime_iff
+#print axioms Leandantic.Codec.Format.uuid_eq_iff
+#print axioms Leandantic.Codec.Format.uuid_iff
+#print axioms Leandantic.JsonOutput.number_exponent_zero
+#print axioms Leandantic.JsonOutput.parseDecimal_number
+#print axioms Leandantic.JsonOutput.number_has_exponent_iff
+#print axioms Leandantic.JsonOutput.number_has_dot_iff
+#print axioms Leandantic.JsonOutput.scan_number_eq_none

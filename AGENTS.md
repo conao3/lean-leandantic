@@ -25,13 +25,17 @@ tests, demo, and mutation tools.
 - `scripts/Audit.lean` checks transitive axiom dependencies by module.
   `Verify.lean` additionally checks named theorems and generated examples.
   The six leankeel rules cover library sources, examples and tests.
-- The separate `audit/` package mutates `Codec.decimalNat?` and checks exact
-  conversion and invariance under trailing zeros. The theorem
-  `Codec.nat_decode_decimal_iff` connects the result to the decoder.
-  This mutation suite targets executable first-order arithmetic. Model
-  generation, arbitrary user predicates, proof-carrying values and recursive
-  JSON trees require model-specific fixtures and are checked by Lean proofs
-  and integration tests. Do not count them as mutation coverage.
+- The separate `audit/` package mutates first-order validators and formatters:
+  `Codec.decimalNat?` (exact conversion and invariance under trailing zeros,
+  connected to the decoder by `Codec.nat_decode_decimal_iff`),
+  `Codec.Format.date`, `Codec.Format.time`, `Codec.Format.dateTime`, and
+  `Codec.Format.uuid` (checked against independent arithmetic and structural
+  specifications), and `JsonOutput.number` (checked for exact mantissa and
+  exponent preservation, fixed-point versus exponent boundaries, and default
+  `JsonLimits.scan` safety). Model generation, arbitrary user predicates,
+  proof-carrying values and recursive JSON trees require model-specific
+  fixtures and are checked by Lean proofs and integration tests. Do not count
+  them as mutation coverage.
 
 ## Checks
 
