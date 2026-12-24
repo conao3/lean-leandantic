@@ -82,19 +82,28 @@ inductive ErrorCode where
   | stringType
   | natType
   | natParsing
+  | intType
+  | intParsing
+  | decimalType
   | boolType
   | boolParsing
   | listType
+  | mapType
+  | mapOrder
+  | enum
   | greaterThanEqual
   | lessThanEqual
   | stringTooShort
   | stringTooLong
+  | listTooShort
+  | listTooLong
   | jsonTooDeep
   | jsonExponentTooLarge
   | jsonTooLarge
   | jsonMantissaTooLarge
   | jsonDuplicateKey
   | extraForbidden
+  /-- Default code of `Codec.refine` and `ObjCodec.refine` for user predicates. -/
   | valueError
   | custom (name : String)
   deriving DecidableEq, Repr, Inhabited
@@ -106,13 +115,21 @@ def ErrorCode.toString : ErrorCode → String
   | .stringType => "string_type"
   | .natType => "nat_type"
   | .natParsing => "nat_parsing"
+  | .intType => "int_type"
+  | .intParsing => "int_parsing"
+  | .decimalType => "decimal_type"
   | .boolType => "bool_type"
   | .boolParsing => "bool_parsing"
   | .listType => "list_type"
+  | .mapType => "map_type"
+  | .mapOrder => "map_order"
+  | .enum => "enum"
   | .greaterThanEqual => "greater_than_equal"
   | .lessThanEqual => "less_than_equal"
   | .stringTooShort => "string_too_short"
   | .stringTooLong => "string_too_long"
+  | .listTooShort => "too_short"
+  | .listTooLong => "too_long"
   | .jsonTooDeep => "json_too_deep"
   | .jsonExponentTooLarge => "json_exponent_too_large"
   | .jsonTooLarge => "json_too_large"
@@ -127,8 +144,9 @@ instance : ToString ErrorCode := ⟨ErrorCode.toString⟩
 /-- All built-in (non-`custom`) error codes. -/
 def ErrorCode.builtins : List ErrorCode :=
   [ .jsonInvalid, .modelType, .missing, .stringType, .natType, .natParsing,
-    .boolType, .boolParsing, .listType, .greaterThanEqual, .lessThanEqual,
-    .stringTooShort, .stringTooLong, .jsonTooDeep, .jsonExponentTooLarge,
+    .intType, .intParsing, .decimalType, .boolType, .boolParsing, .listType,
+    .mapType, .mapOrder, .enum, .greaterThanEqual, .lessThanEqual,
+    .stringTooShort, .stringTooLong, .listTooShort, .listTooLong, .jsonTooDeep, .jsonExponentTooLarge,
     .jsonTooLarge, .jsonMantissaTooLarge, .jsonDuplicateKey, .extraForbidden,
     .valueError ]
 
@@ -150,6 +168,7 @@ structure ErrorDetail where
   code : ErrorCode
   msg : String
   input : Option Json := none
+  deriving BEq
 
 /-- Structured form `{loc, code, msg}`; `input` only with `withInput := true`. -/
 def ErrorDetail.toJson (e : ErrorDetail) (withInput : Bool := false) : Json :=
@@ -175,6 +194,7 @@ instance : ToString ErrorDetail := ⟨(·.render)⟩
 structure ValidationError where
   title : String
   errors : Array ErrorDetail
+  deriving BEq
 
 namespace ValidationError
 

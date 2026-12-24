@@ -137,7 +137,7 @@ leandantic_model ProfileWire (derive := true) where
   name : String
   offset : Int := -1
   emails : List (Option String) := []
-  attributes : StringMap Nat := ⟨[], by decide⟩
+  attributes : StringMap Nat := {}
   timestamp : Codec.dateTime
   role : Codec.enumString "reader" ["writer"] := "reader"
 
@@ -172,6 +172,21 @@ theorem Windows.roundtrip (w : Windows) (h : ∀ kv ∈ w.windows.val, kv.2.a < 
   apply Windows.validate_dumpJsonValue_of_valid
   refine ⟨fun kv hm => ⟨trivial, trivial, ?_⟩, trivial⟩
   exact fun p => (Window.checks_iff kv.2 p).mpr (h kv hm)
+
+/-- Checked values keep their proofs inside a parent model. The parent is
+lawful, so it round-trips without a hypothesis on the nested windows. -/
+leandantic_model CheckedWindows (strict := true) where
+  /-- The window that is always present. -/
+  primary : Window.Checked := ⟨{ a := 0, b := 1 }, by decide⟩
+  extras : List Window.Checked := []
+  named : StringMap Window.Checked := {}
+  backup : Option Window.Checked := none
+
+example (w : CheckedWindows) : w.primary.val.a < w.primary.val.b := w.primary.property
+
+theorem CheckedWindows.roundtrip (w : CheckedWindows) :
+    CheckedWindows.validate w.dumpJsonValue = .ok w :=
+  w.validate_dumpJsonValue
 
 leandantic_model NullableLayers where
   value : Option (Option Nat) := none

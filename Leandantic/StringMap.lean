@@ -109,8 +109,8 @@ private def decodeMap (c : Codec α) (p : Path) (j : Json) : Validated (StringMa
   | .obj t => match decodeEntries c p t.toList with
     | .err es => .err es
     | .ok xs => if h : ordered xs = true then .ok ⟨xs,(ordered_iff xs).mp h⟩
-      else .fail p (.custom "map_order") "Malformed JSON object key order"
-  | _ => .fail p (.custom "map_type") "Expected a JSON object" j
+      else .fail p .mapOrder "Input should be an object with distinct keys in ascending order"
+  | _ => .fail p .mapType "Input should be a valid object" j
 
 /-- Decode every object value with its wire key appended to the error path. -/
 def stringMap (c : Codec α) : Codec (StringMap α) where
@@ -149,4 +149,51 @@ instance {c : Codec α} [On c] : On (stringMap c) where
 
 instance {c : Codec α} : NonNull (stringMap c) := ⟨fun _ h => Json.noConfusion h⟩
 end Codec
+
+namespace StringMap
+
+/-- The map without entries, also written `∅` or `{}`. -/
+def empty : StringMap α := ⟨[], .nil⟩
+
+instance : EmptyCollection (StringMap α) := ⟨empty⟩
+
+/-- Build a map from entries in any order. The last entry of a repeated key wins. -/
+def ofList (xs : List (String × α)) : StringMap α :=
+  ⟨(Std.TreeMap.Raw.ofList xs compare).toList, by
+    have wf : (Std.TreeMap.Raw.ofList xs compare).WF := Std.TreeMap.Raw.WF.ofList
+    exact (Std.TreeMap.Raw.ordered_keys_toList wf).imp fun h => compareOfLessAndEq_eq_lt.mp h⟩
+
+/-- The value stored under a key, found by a linear scan. -/
+def get? (m : StringMap α) (k : String) : Option α := m.val.lookup k
+
+/-- Number of entries. -/
+def size (m : StringMap α) : Nat := m.val.length
+
+/-- Keys in ascending order. -/
+def keys (m : StringMap α) : List String := m.val.map Prod.fst
+
+/-- Values in ascending key order. -/
+def values (m : StringMap α) : List α := m.val.map Prod.snd
+
+/-- Lookup returns exactly the stored entries. -/
+theorem get?_eq_some_iff (m : StringMap α) (k : String) (v : α) :
+    m.get? k = some v ↔ (k, v) ∈ m.val := by
+  obtain ⟨xs, h⟩ := m
+  simp only [get?]
+  induction xs with
+  | nil => simp
+  | cons x xs ih =>
+    obtain ⟨a, b⟩ := x
+    have ⟨head, tail⟩ := List.pairwise_cons.mp h
+    by_cases hk : k = a
+    · subst hk
+      have hn : (k, v) ∉ xs := fun hm => String.lt_irrefl _ (head (k, v) hm)
+      simp [List.lookup, hn, eq_comm]
+    · simp [List.lookup, beq_false_of_ne hk, hk, ih tail]
+
+/-- Rebuilding a map from its own entries changes nothing. -/
+theorem ofList_val (m : StringMap α) : ofList m.val = m :=
+  Subtype.ext (Codec.toList_of_sorted m.val m.property)
+
+end StringMap
 end Leandantic

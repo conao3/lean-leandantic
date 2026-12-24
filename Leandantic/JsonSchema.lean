@@ -16,8 +16,13 @@ declarations so validation and schema generation stay in sync.
 - Lax codecs (`Codec.nat`, `Codec.int`, `Codec.bool`) accept coerced string
   inputs (`"24"`, `"true"`) at runtime; the generated schema describes the
   canonical JSON type (matching strict mode and dumped output).
-- Numeric and string bounds (`.atLeast`, `.atMost`, `.minLength`, `.maxLength`)
-  map to `"minimum"`, `"maximum"`, `"minLength"`, `"maxLength"`.
+- JSON Schema `"integer"` admits any number with an integral value, including
+  `24.0`. Lax `Codec.nat` and `Codec.int` agree; strict mode additionally
+  requires stored exponent zero, which JSON Schema cannot express.
+- Numeric and string bounds (`.atLeast`, `.atMost`, `.intAtLeast`, `.intAtMost`,
+  `.minLength`, `.maxLength`) map to `"minimum"`, `"maximum"`, `"minLength"`,
+  `"maxLength"`. List bounds (`.minItems`, `.maxItems`) map to `"minItems"` and
+  `"maxItems"`.
 - `Codec.list` maps to `"type": "array"` with `"items"`; `Codec.stringMap` maps
   to `"type": "object"` with `"additionalProperties"` set to the value schema.
 - `Codec.option` maps to `"anyOf": [<inner>, {"type": "null"}]`.
@@ -56,6 +61,13 @@ def setProp (k : String) (v : Json) : Json → Json
   | .obj kvs => .obj (kvs.insert k v)
   | j => j
 
+private def getIntProp (k : String) : Json → Option Int
+  | .obj kvs =>
+    match kvs[k]? with
+    | some (.num ⟨n, 0⟩) => some n
+    | _ => none
+  | _ => none
+
 private def getNatProp (k : String) : Json → Option Nat
   | .obj kvs =>
     match kvs[k]? with
@@ -64,18 +76,18 @@ private def getNatProp (k : String) : Json → Option Nat
   | _ => none
 
 /-- Set or tighten `"minimum"` to `max existing lo`. -/
-def withMinimum (lo : Nat) (s : Json) : Json :=
-  let v := match getNatProp "minimum" s with
+def withMinimum (lo : Int) (s : Json) : Json :=
+  let v := match getIntProp "minimum" s with
     | some prev => max prev lo
     | none => lo
-  setProp "minimum" (.num (JsonNumber.fromNat v)) s
+  setProp "minimum" (.num (JsonNumber.fromInt v)) s
 
 /-- Set or tighten `"maximum"` to `min existing hi`. -/
-def withMaximum (hi : Nat) (s : Json) : Json :=
-  let v := match getNatProp "maximum" s with
+def withMaximum (hi : Int) (s : Json) : Json :=
+  let v := match getIntProp "maximum" s with
     | some prev => min prev hi
     | none => hi
-  setProp "maximum" (.num (JsonNumber.fromNat v)) s
+  setProp "maximum" (.num (JsonNumber.fromInt v)) s
 
 /-- Set or tighten `"minLength"` to `max existing n`. -/
 def withMinLength (n : Nat) (s : Json) : Json :=
@@ -90,6 +102,20 @@ def withMaxLength (n : Nat) (s : Json) : Json :=
     | some prev => min prev n
     | none => n
   setProp "maxLength" (.num (JsonNumber.fromNat v)) s
+
+/-- Set or tighten `"minItems"` to `max existing n`. -/
+def withMinItems (n : Nat) (s : Json) : Json :=
+  let v := match getNatProp "minItems" s with
+    | some prev => max prev n
+    | none => n
+  setProp "minItems" (.num (JsonNumber.fromNat v)) s
+
+/-- Set or tighten `"maxItems"` to `min existing n`. -/
+def withMaxItems (n : Nat) (s : Json) : Json :=
+  let v := match getNatProp "maxItems" s with
+    | some prev => min prev n
+    | none => n
+  setProp "maxItems" (.num (JsonNumber.fromNat v)) s
 
 /-- Attach `"default": d` to a field's schema. -/
 def withDefault (d : Json) (s : Json) : Json :=

@@ -211,7 +211,7 @@ def withCheck (oc : ObjCodec σ α) (chk : ModelCheck α) : ObjCodec σ α where
 /-- Attach a proof-carrying cross-field refinement `P : α → Prop`, producing
 `{a // P a}`. Because every value of `{a // P a}` carries a proof of `P`,
 unconditional `RoundTrip` holds when paired with `contramap Subtype.val`. -/
-def refine (oc : ObjCodec σ α) (P : α → Prop) [DecidablePred P] (code : ErrorCode)
+def refine (oc : ObjCodec σ α) (P : α → Prop) [DecidablePred P] (code : ErrorCode := .valueError)
     (msg : α → String) (relLoc : Path := #[]) : ObjCodec σ {a // P a} where
   keys := oc.keys
   decode p l :=
@@ -450,6 +450,11 @@ theorem decode_withCheck_ok {oc : ObjCodec σ α} {chk : ModelCheck α} {p : Pat
       cases h
       exact Array.isEmpty_iff.mp hemp
     · cases h
+
+/-- Soundness of `withCheck` in strict mode. -/
+theorem decodeStrict_withCheck_ok {oc : ObjCodec σ α} {chk : ModelCheck α} {p : Path} {l : Lookup}
+    {a : α} (h : (oc.withCheck chk).decodeStrict p l = .ok a) : chk.check p a = #[] :=
+  decode_withCheck_ok (oc := { oc with decode := oc.decodeStrict }) h
 
 /-- Soundness of `withCheck` for a predicate check: any accepted value satisfies `P`. -/
 theorem decode_withCheck_ofPred_ok {oc : ObjCodec σ α} {P : α → Prop} [DecidablePred P]

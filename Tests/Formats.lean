@@ -26,9 +26,15 @@ def run (ref : IO.Ref Stats) : IO Unit := do
      match Codec.int.decode #[] (.str (toString n)), Codec.int.decodeStrict #[] (Codec.int.encode n) with
      | .ok a, .ok b => a == n && b == n
      | _, _ => false)
+  check ref "signed integers agree across decimal scales" <|
+    ([0, 1, 4, 32, 400] : List Nat).all fun scale => ([-137, 0, 137] : List Int).all fun n =>
+      match Codec.int.decode #[] (.num ⟨n * 10 ^ scale, scale⟩) with
+      | .ok k => k == n && (scale == 0 ||
+        (Codec.int.decode #[] (.num ⟨n * 10 ^ scale + 1, scale⟩)).errors.toList.map (·.code) == [.intType])
+      | .err _ => false
   check ref "strict int rejects strings and nonzero stored decimal exponents"
     ((Codec.int.decodeStrict #[] (.str "-2")).errors.size == 1 &&
-     (Codec.int.decode #[] (.num ⟨-20, 1⟩)).errors.size == 1 &&
+     (Codec.int.decodeStrict #[] (.num ⟨-20, 1⟩)).errors.size == 1 &&
      (Codec.int.decode #[] (.str "--2")).errors.size == 1)
   check ref "exact decimal preserves mantissa and exponent, rejects strings"
     (let n : Lean.JsonNumber := ⟨-123456789012345678901234567890, 17⟩
@@ -123,8 +129,8 @@ def run (ref : IO.Ref Stats) : IO Unit := do
        (fun _ _ => .lt)
      let badOrder : Std.TreeMap.Raw String Lean.Json compare := ⟨⟨revTree.inner.inner⟩⟩
      let dupOrder : Std.TreeMap.Raw String Lean.Json compare := ⟨⟨dupTree.inner.inner⟩⟩
-     (maps.decode #[] (.obj badOrder)).errors.toList.map (·.code) == [.custom "map_order"] &&
-       (maps.decodeStrict #[] (.obj dupOrder)).errors.toList.map (·.code) == [.custom "map_order"])
+     (maps.decode #[] (.obj badOrder)).errors.toList.map (·.code) == [.mapOrder] &&
+       (maps.decodeStrict #[] (.obj dupOrder)).errors.toList.map (·.code) == [.mapOrder])
   check ref "checked Window map: strict coercion and cross-field errors retain keys"
     (let r := Windows.validateJson "{\"windows\":{\"z\":{\"a\":\"1\",\"b\":3},\"a\":{\"a\":2,\"b\":2}}}"
      locsOf r == ["windows.a", "windows.z.a"] && codesOf r == ["window_order", "nat_type"])
@@ -183,14 +189,22 @@ def run (ref : IO.Ref Stats) : IO Unit := do
        pat Codec.dateTime == some ("^" ++ datePat ++ "T" ++ timePat ++ "Z$") &&
        pat Codec.uuid == some "^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$")
 
-  check ref "quoted integer coercion boundaries match Lean 4.35.0 toNat?/toInt? behavior"
-    ((["+5", " 5", "5 ", "٣"].all fun s =>
+  check ref "quoted integer coercions accept ASCII digits only"
+    ((["+5", " 5", "5 ", "٣", "1_000", "", "-", "--5"].all fun s =>
        !(Codec.nat.decode #[] (.str s)).errors.isEmpty &&
        !(Codec.int.decode #[] (.str s)).errors.isEmpty) &&
      !(Codec.nat.decode #[] (.str "-0")).errors.isEmpty &&
+     !(Codec.int.decode #[] (.str "-1_000")).errors.isEmpty &&
      (match Codec.int.decode #[] (.str "-0") with | .ok n => n == 0 | .err _ => false) &&
-     (match Codec.nat.decode #[] (.str "1_000"), Codec.int.decode #[] (.str "1_000") with
-      | .ok a, .ok b => a == 1000 && b == 1000
+     (match Codec.nat.decode #[] (.str "0070"), Codec.int.decode #[] (.str "-0070") with
+      | .ok a, .ok b => a == 70 && b == -70
       | _, _ => false))
+  check ref "wire codecs report built-in codes and uniform messages"
+    (let es := (Codec.int.decode #[] .null).errors ++ (Codec.int.decode #[] (.str "x")).errors ++
+       (Codec.decimal.decode #[] .null).errors ++ (maps.decode #[] .null).errors ++
+       (roles.decode #[] (.str "x")).errors ++ (Codec.date.decode #[] (.str "x")).errors
+     es.toList.map (·.code) ==
+         [.intType, .intParsing, .decimalType, .mapType, .enum, .custom "date"] &&
+       es.all fun e => e.msg.startsWith "Input should be ")
 
 end Tests.Formats

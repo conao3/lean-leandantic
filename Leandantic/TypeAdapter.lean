@@ -1,5 +1,3 @@
-import Leandantic.Conditional
-import Leandantic.VerifiedJson
 import Leandantic.DSL
 
 namespace Leandantic
@@ -14,9 +12,19 @@ structure TypeAdapter (α : Type) where
 
 namespace TypeAdapter
 
-/-- Generic constructor for contexts where the default dictionary is a parameter. -/
+/-- Generic constructor for contexts where the default dictionary is a parameter.
+A `LawfulDefaultCodec α` instance supplies the round-trip laws. -/
 abbrev fromDefault (α : Type) [DefaultCodec α] : TypeAdapter α :=
   { codec := DefaultCodec.codec }
+
+/-- Replace the title of error reports. -/
+abbrev withTitle (a : TypeAdapter α) (title : String) : TypeAdapter α := { a with title }
+
+/-- Turn strict decoding on, or off with `false`. -/
+abbrev withStrict (a : TypeAdapter α) (strict : Bool := true) : TypeAdapter α := { a with strict }
+
+/-- Replace the limits and duplicate-key policy for JSON text. -/
+abbrev withInput (a : TypeAdapter α) (input : JsonInputOptions) : TypeAdapter α := { a with input }
 
 /-- Use the same type-to-codec mapping as the model DSL. The elaborated codec's
 combinators are visible to instance search for round-trip laws. -/
@@ -45,13 +53,13 @@ def dumpJson (a : TypeAdapter α) (v : α) : String := JsonOutput.render (a.dump
 def jsonSchema (a : TypeAdapter α) : Json :=
   JsonSchema.setProp "$schema" (.str JsonSchema.draft202012) a.codec.jsonSchema
 
+/-- Pretty-printed JSON Schema string. -/
+def jsonSchemaString (a : TypeAdapter α) : String := JsonOutput.render a.jsonSchema (pretty := true)
+
 /-- The verified compact parser is available explicitly. This does not use the
 adapter's standard-parser options. -/
 def validateVerified (a : TypeAdapter α) (s : String) : Except ValidationError α :=
-  match VerifiedJson.parseJson s with
-  | some j => a.validate j
-  | none => .error { title := a.title, errors := #[{
-      loc := #[], code := .jsonInvalid, msg := "Invalid JSON for the verified subset" }] }
+  VerifiedJson.validateWith a.title a.validate s
 
 theorem validate_dumpJsonValue_of_valid (a : TypeAdapter α) [Codec.On a.codec]
     (v : α) (h : a.codec.Valid v) : a.validate (a.dumpJsonValue v) = .ok v := by
@@ -76,8 +84,26 @@ theorem validateJson_dumpJson_of_valid (a : TypeAdapter α) [Codec.On a.codec]
 theorem validateVerified_of_dumpJsonValue (a : TypeAdapter α) [Codec.On a.codec]
     (v : α) (hv : a.codec.Valid v) (j : VerifiedJson.VJson) (hj : j.Supported)
     (he : j.toJson = a.dumpJsonValue v) : a.validateVerified (VerifiedJson.print j) = .ok v := by
-  rw [validateVerified, VerifiedJson.parseJson_print j hj, he]
+  rw [validateVerified, VerifiedJson.validateWith, VerifiedJson.parseJson_print j hj, he]
   exact a.validate_dumpJsonValue_of_valid v hv
+
+/-- Serialize a top-level value via the verified subset. -/
+def dumpVerified? (a : TypeAdapter α) (v : α) : Option String :=
+  VerifiedJson.dump? (a.dumpJsonValue v)
+
+/-- Valid values round-trip in both strict and lax modes. -/
+theorem validateVerified_dumpVerified_of_valid (a : TypeAdapter α) [Codec.On a.codec]
+    (v : α) (hv : a.codec.Valid v) {s : String} (h : a.dumpVerified? v = some s) :
+    a.validateVerified s = .ok v := by
+  rw [validateVerified, VerifiedJson.validateWith, VerifiedJson.parseJson_dump h]
+  exact a.validate_dumpJsonValue_of_valid v hv
+
+theorem validateVerified_dumpVerified (a : TypeAdapter α)
+    [Codec.Lawful a.codec] [Codec.LawfulStrict a.codec]
+    (v : α) {s : String} (h : a.dumpVerified? v = some s) :
+    a.validateVerified s = .ok v := by
+  rw [validateVerified, VerifiedJson.validateWith, VerifiedJson.parseJson_dump h]
+  exact a.validate_dumpJsonValue v
 
 end TypeAdapter
 end Leandantic

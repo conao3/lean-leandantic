@@ -13,6 +13,13 @@ theorem verify_option_string_lawful : Codec.Lawful (Codec.option Codec.string) :
 #print axioms Leandantic.Codec.nat_decode_decimal_iff
 #print axioms Leandantic.Codec.decimalNat?_iff
 #print axioms Leandantic.Codec.decimalNat?_trailingZeros
+#print axioms Leandantic.Codec.decimalInt?_iff
+#print axioms Leandantic.Codec.decimalInt?_trailingZeros
+#print axioms Leandantic.Codec.int_decode_decimal_iff
+#print axioms Leandantic.StringMap.get?_eq_some_iff
+#print axioms Leandantic.StringMap.ofList_val
+#print axioms Leandantic.Codec.checkedModel_lawful
+#print axioms Leandantic.Codec.checkedModel_lawfulStrict
 #print axioms Leandantic.Validated.errors_seq
 #print axioms Leandantic.Codec.decodeList_map
 #print axioms Leandantic.Model.objLookup_mkObj
@@ -115,6 +122,8 @@ example : codec_type% (Codec.nat.atLeast 1) := field_default% (0)
 
 #print axioms Windows.roundtrip
 #print axioms Windows.schema_at_valid
+#print axioms CheckedWindows.roundtrip
+#print axioms Window.validateVerifiedChecked
 #print axioms Windows.validate_ignores_unknown
 #print axioms Batch.schema_at_valid
 #print axioms ProfileWire.validate_dumpJsonValue

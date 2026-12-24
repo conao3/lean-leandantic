@@ -78,16 +78,18 @@ private def validateParsed (j : Except ErrorDetail Json) : Except ValidationErro
   | .ok j => validate j
   | .error e => .error { title := name α, errors := #[e] }
 
-/-- Parse and validate JSON text under explicit input limits. -/
-def validateJsonWith (lim : JsonLimits) (s : String) : Except ValidationError α :=
-  validateParsed (lim.parse s)
-
-/-- Parse and validate JSON text with limits and optional duplicate-key rejection. -/
-def validateJsonWithOptions (opts : JsonInputOptions) (s : String) : Except ValidationError α :=
+/-- Parse and validate a JSON string, collecting every error. `opts` sets the
+input limits and duplicate-key policy. -/
+def validateJson (s : String) (opts : JsonInputOptions := {}) : Except ValidationError α :=
   validateParsed (opts.parse s)
 
-/-- Parse and validate a JSON string with the default `JsonLimits`, collecting every error. -/
-def validateJson (s : String) : Except ValidationError α := validateJsonWith {} s
+/-- `validateJson` with the options first, for partial application. -/
+def validateJsonWithOptions (opts : JsonInputOptions) (s : String) : Except ValidationError α :=
+  validateJson s opts
+
+/-- `validateJson` with explicit input limits first, for partial application. -/
+def validateJsonWith (lim : JsonLimits) (s : String) : Except ValidationError α :=
+  validateJson s { limits := lim }
 
 /-- Dump to a compact JSON string. -/
 def dumpJson (a : α) : String := JsonOutput.render (dumpJsonValue a)
@@ -160,37 +162,42 @@ theorem validate_dumpJsonValue_when {P : α → Prop}
     validate (dumpJsonValue a) = .ok a := by
   simp only [validate, decodeAt_dumpJsonValue_when hrt hnd a ha, Validated.toExcept]
 
+omit [Model α] in
+private theorem seq_checkExtra_ok {v : Validated α} {e : Validated Unit} {a : α}
+    (h : (v.map fun a _ => a).seq e = .ok a) : v = .ok a := by
+  cases v <;> cases e <;> simp_all [Validated.map, Validated.seq]
+
+/-- Every value accepted at `p` passes the schema's runtime cross-field `ModelCheck`. -/
+theorem decodeAt_withCheck_ok {oc : ObjCodec α α} {chk : ModelCheck α}
+    (hsch : schema (α := α) = oc.withCheck chk) {p : Path} {j : Json} {a : α}
+    (h : decodeAt p j = .ok a) : chk.check p a = #[] := by
+  cases j with
+  | obj kvs =>
+    simp only [decodeAt, hsch] at h
+    split at h
+    · exact ObjCodec.decode_withCheck_ok h
+    · exact ObjCodec.decode_withCheck_ok (seq_checkExtra_ok h)
+  | _ => simp [decodeAt, Validated.fail] at h
+
+/-- Strictly accepted values pass the same runtime cross-field `ModelCheck`. -/
+theorem decodeAtStrict_withCheck_ok {oc : ObjCodec α α} {chk : ModelCheck α}
+    (hsch : schema (α := α) = oc.withCheck chk) {p : Path} {j : Json} {a : α}
+    (h : decodeAtStrict p j = .ok a) : chk.check p a = #[] := by
+  cases j with
+  | obj kvs =>
+    simp only [decodeAtStrict, hsch] at h
+    split at h
+    · exact ObjCodec.decodeStrict_withCheck_ok h
+    · exact ObjCodec.decodeStrict_withCheck_ok (seq_checkExtra_ok h)
+  | _ => simp [decodeAtStrict, Validated.fail] at h
+
 /-- Soundness for a model whose schema has a runtime cross-field `ModelCheck`. -/
 theorem validate_withCheck_ok {oc : ObjCodec α α} {chk : ModelCheck α}
     (hsch : schema (α := α) = oc.withCheck chk) {j : Json} {a : α}
     (h : validate j = .ok a) : chk.check #[] a = #[] := by
+  apply decodeAt_withCheck_ok hsch (j := j)
   simp only [validate, Validated.toExcept] at h
-  cases hd : decodeAt (α := α) #[] j with
-  | err e => simp [hd] at h
-  | ok a' =>
-    simp only [hd] at h
-    cases h
-    cases j with
-    | obj kvs =>
-      simp only [decodeAt, hsch] at hd
-      cases hex : (oc.withCheck chk).extra with
-      | ignore =>
-        simp only [hex] at hd
-        exact ObjCodec.decode_withCheck_ok hd
-      | forbid =>
-        simp only [hex] at hd
-        cases hbase : (oc.withCheck chk).decode #[] (objLookup kvs) with
-        | err e =>
-          cases hck : checkExtraKeys (oc.withCheck chk).keys #[] kvs <;>
-            simp [hbase, hck, Validated.map, Validated.seq] at hd
-        | ok a'' =>
-          cases hck : checkExtraKeys (oc.withCheck chk).keys #[] kvs with
-          | err e => simp [hbase, hck, Validated.map, Validated.seq] at hd
-          | ok u =>
-            simp only [hbase, hck, Validated.map, Validated.seq] at hd
-            cases hd
-            exact ObjCodec.decode_withCheck_ok hbase
-    | _ => simp [decodeAt, Validated.fail] at hd
+  split at h <;> simp_all
 
 variable [LawfulModel α]
 
@@ -320,7 +327,8 @@ theorem validateJsonWith_dumpJson_of (lim : JsonLimits) (a : α)
     (hlim : lim.scan (dumpJson a) = none)
     (hparse : Json.parse (dumpJson a) = .ok (dumpJsonValue a)) :
     validateJsonWith lim (dumpJson a) = .ok a := by
-  simp only [validateJsonWith, validateParsed, JsonLimits.parse, hlim, hparse, Except.mapError, validate_dumpJsonValue]
+  simp only [validateJsonWith, validateJson, validateParsed, JsonInputOptions.parse, JsonLimits.parse,
+    Bool.false_eq_true, ite_false, hlim, hparse, Except.mapError, validate_dumpJsonValue]
 
 theorem validateJson_dumpJson_of (a : α)
     (hlim : ({} : JsonLimits).scan (dumpJson a) = none)
@@ -359,25 +367,5 @@ macro "leandantic_lawful " s:ident : tactic => `(tactic| (
   · show ObjCodec.Local $s
     unfold $s:ident
     leandantic_local))
-
-/-- `derive_leandantic T` adds `T.validate`, `T.validateJson`, `T.validateJsonWith`,
-`T.validateJsonWithOptions`, `T.dumpJsonValue`, `T.dumpJson`, `T.jsonSchema` and
-`T.jsonSchemaString`. -/
-macro "derive_leandantic " t:ident : command => do
-  let mk (s : Name) := mkIdent (t.getId ++ s)
-  `(def $(mk `validate) (j : Lean.Json) : Except Leandantic.ValidationError $t :=
-      Leandantic.Model.validate j
-    def $(mk `validateJson) (s : String) : Except Leandantic.ValidationError $t :=
-      Leandantic.Model.validateJson s
-    def $(mk `validateJsonWith) (lim : Leandantic.JsonLimits) (s : String) :
-        Except Leandantic.ValidationError $t :=
-      Leandantic.Model.validateJsonWith lim s
-    def $(mk `validateJsonWithOptions) (opts : Leandantic.JsonInputOptions) (s : String) :
-        Except Leandantic.ValidationError $t :=
-      Leandantic.Model.validateJsonWithOptions opts s
-    def $(mk `dumpJsonValue) (a : $t) : Lean.Json := Leandantic.Model.dumpJsonValue a
-    def $(mk `dumpJson) (a : $t) : String := Leandantic.Model.dumpJson a
-    def $(mk `jsonSchema) : Lean.Json := Leandantic.Model.jsonSchema (α := $t)
-    def $(mk `jsonSchemaString) : String := Leandantic.Model.jsonSchemaString (α := $t))
 
 end Leandantic

@@ -8,11 +8,15 @@ tests, demo, and mutation tools.
 
 - `Leandantic/Codec.lean` defines typed field decoders and their round-trip laws.
   The lax natural-number decoder uses `decimalNat?` for scaled nonnegative
-  JSON numbers. Its output must agree with the exact mathematical value.
+  JSON numbers, and the integer decoder uses `decimalInt?` for signed ones.
+  Their output must agree with the exact mathematical value.
   Preserve the zero and bit-length guards so a large scale on a small
   mantissa does not force a huge power of ten.
 - `Leandantic/DSL.lean` generates structures and validators in Lean.
-  `validateChecked` carries proofs for the declared cross-field predicates.
+  `Leandantic/Derive.lean` generates the per-type API shared with hand-written
+  models. `validateChecked` carries proofs for the declared cross-field
+  predicates, and `T.checkedCodec` keeps them in parent models. Name every
+  generated instance under `T`, because automatic names can collide across modules.
   Hand-built values need to satisfy these predicates for the conditional
   round-trip results. No external code generator or checked-in generated
   bindings are required.
@@ -26,8 +30,9 @@ tests, demo, and mutation tools.
   `Verify.lean` additionally checks named theorems and generated examples.
   The six leankeel rules cover library sources, examples and tests.
 - The separate `audit/` package mutates first-order validators and formatters:
-  `Codec.decimalNat?` (exact conversion and invariance under trailing zeros,
-  connected to the decoder by `Codec.nat_decode_decimal_iff`),
+  `Codec.decimalNat?` and `Codec.decimalInt?` (exact conversion and invariance
+  under trailing zeros, connected to the decoders by
+  `Codec.nat_decode_decimal_iff` and `Codec.int_decode_decimal_iff`),
   `Codec.Format.date`, `Codec.Format.time`, `Codec.Format.dateTime`, and
   `Codec.Format.uuid` (checked against independent arithmetic and structural
   specifications), and `JsonOutput.number` (checked for exact mantissa and

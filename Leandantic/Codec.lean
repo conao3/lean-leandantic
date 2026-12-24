@@ -72,7 +72,7 @@ instance : NonNull string := ⟨fun _ h => Json.noConfusion h⟩
 UTF-8 length bound runs before Lean builds the arbitrary-size integer. -/
 def maxCoercionDigits : Nat := 4096
 
-/-- Byte-length check; the integer parser then requires ASCII digits. -/
+/-- Byte-length check; the integer parsers then require ASCII digits. -/
 def canCoerceInteger (s : String) (signed : Bool := false) : Bool :=
   s.utf8ByteSize ≤ maxCoercionDigits + if signed && s.startsWith "-" then 1 else 0
 
@@ -97,6 +97,15 @@ def checkIntegerCoercion (s : String) (signed : Bool := false) : IntegerCoercion
   else
     let digits := if hasMinus then s.toList.tail else s.toList
     if isAsciiDigitList digits then .tooManyDigits else .invalidLargeInput
+
+/-- Parse a nonempty string of ASCII digits. Signs, whitespace, underscores and
+other Unicode digits are rejected. -/
+def asciiNat? (s : String) : Option Nat :=
+  if isAsciiDigitList s.toList then s.toNat? else none
+
+/-- Parse ASCII digits with an optional leading minus sign. -/
+def asciiInt? (s : String) : Option Int :=
+  if isAsciiDigitList (if s.startsWith "-" then s.toList.tail else s.toList) then s.toInt? else none
 
 /-- Convert a nonnegative decimal mantissa and scale exactly. Reject a nonzero
 fraction early when the scale is much larger than the mantissa's bit length. -/
@@ -142,6 +151,60 @@ theorem decimalNat?_trailingZeros (n scale : Nat) :
     decimalNat? (n * 10 ^ scale) scale = some n :=
   (decimalNat?_iff _ _ _).mpr rfl
 
+/-- Convert a signed decimal mantissa and scale exactly. -/
+def decimalInt? (m : Int) (scale : Nat) : Option Int :=
+  match m with
+  | .ofNat n => (decimalNat? n scale).map Int.ofNat
+  | .negSucc n => (decimalNat? (n + 1) scale).map fun k => -Int.ofNat k
+
+/-- Signed conversion succeeds with exactly the mathematical value. -/
+theorem decimalInt?_iff (m : Int) (scale : Nat) (n : Int) :
+    decimalInt? m scale = some n ↔ m = n * 10 ^ scale := by
+  have pos : 0 < 10 ^ scale := Nat.pow_pos (by decide)
+  have cast : ((10 : Int) ^ scale) = ((10 ^ scale : Nat) : Int) := by simp
+  have ipos : (0 : Int) < ((10 ^ scale : Nat) : Int) := by omega
+  rw [cast]
+  cases m with
+  | ofNat k =>
+    simp only [decimalInt?, Option.map_eq_some_iff, decimalNat?_iff]
+    constructor
+    · rintro ⟨a, rfl, rfl⟩
+      simp
+    · intro h
+      have hn : 0 ≤ n := by
+        apply Int.le_of_not_gt
+        intro neg
+        have := Int.mul_neg_of_neg_of_pos neg ipos
+        simp only [Int.ofNat_eq_natCast] at h
+        omega
+      obtain ⟨a, rfl⟩ := Int.eq_ofNat_of_zero_le hn
+      refine ⟨a, ?_, rfl⟩
+      simp only [Int.ofNat_eq_natCast, ← Int.natCast_mul] at h
+      exact Int.ofNat.inj h
+  | negSucc k =>
+    simp only [decimalInt?, Option.map_eq_some_iff, decimalNat?_iff]
+    constructor
+    · rintro ⟨a, ha, rfl⟩
+      rw [Int.negSucc_eq, Int.ofNat_eq_natCast, Int.neg_mul, ← Int.natCast_mul, ← ha]
+      simp
+    · intro h
+      have hn : n ≤ 0 := by
+        apply Int.le_of_not_gt
+        intro hp
+        have := Int.mul_pos hp ipos
+        omega
+      obtain ⟨a, ha⟩ := Int.eq_ofNat_of_zero_le (Int.neg_nonneg_of_nonpos hn)
+      have hn' : n = -(a : Int) := by omega
+      subst hn'
+      refine ⟨a, ?_, rfl⟩
+      rw [Int.negSucc_eq, Int.neg_mul, ← Int.natCast_mul] at h
+      omega
+
+/-- Adding any number of trailing zeros leaves the signed value unchanged. -/
+theorem decimalInt?_trailingZeros (n : Int) (scale : Nat) :
+    decimalInt? (n * 10 ^ scale) scale = some n :=
+  (decimalInt?_iff _ _ _).mpr rfl
+
 /-- Natural number, *lax* like Pydantic: accepts `24`, `24.0` and `"24"`.
 In strict mode (`Codec.nat.strict` / `Codec.strictNat`), only non-negative
 integer JSON numbers with zero decimal exponent are accepted. -/
@@ -156,12 +219,12 @@ def nat : Codec Nat where
     | .str s =>
       match checkIntegerCoercion s with
       | .tooManyDigits =>
-        .fail p .natParsing s!"Quoted natural number exceeds {maxCoercionDigits} digits"
+        .fail p .natParsing s!"Input should be a valid natural number, quoted value exceeds {maxCoercionDigits} digits"
       | .invalidLargeInput =>
         .fail p .natParsing
           "Input should be a valid natural number, unable to parse string as a natural number"
       | .withinLimit =>
-        match s.toNat? with
+        match asciiNat? s with
         | some m => .ok m
         | none => .fail p .natParsing
             "Input should be a valid natural number, unable to parse string as a natural number" j
@@ -219,7 +282,9 @@ instance : NonNull bool := ⟨fun _ h => Json.noConfusion h⟩
 A constrained codec produces `{a // P a}`: the constraint is not just checked,
 it is carried as a *proof* in the validated value. -/
 
-def refine (c : Codec α) (P : α → Prop) [DecidablePred P] (code : ErrorCode)
+/-- Require a decidable predicate. Without an explicit `code`, failures report
+`ErrorCode.valueError`; pass the message as `(msg := ...)` in that case. -/
+def refine (c : Codec α) (P : α → Prop) [DecidablePred P] (code : ErrorCode := .valueError)
     (msg : α → String) (schemaMod : Json → Json := id) : Codec {a // P a} where
   decode p j := match c.decode p j with
     | .ok a => if h : P a then .ok ⟨a, h⟩ else .fail p code (msg a) j
@@ -258,6 +323,20 @@ class StringValue (α : Type) where
 instance : StringValue String := ⟨id⟩
 instance [StringValue α] {P : α → Prop} : StringValue (Subtype P) := ⟨fun a => StringValue.get a.val⟩
 
+/-- Underlying integer of a primitive or repeatedly refined value. -/
+class IntValue (α : Type) where
+  get : α → Int
+
+instance : IntValue Int := ⟨id⟩
+instance [IntValue α] {P : α → Prop} : IntValue (Subtype P) := ⟨fun a => IntValue.get a.val⟩
+
+/-- Number of items in a list or a repeatedly refined list. -/
+class ItemCount (α : Type) where
+  get : α → Nat
+
+instance : ItemCount (List α) := ⟨List.length⟩
+instance [ItemCount α] {P : α → Prop} : ItemCount (Subtype P) := ⟨fun a => ItemCount.get a.val⟩
+
 /-- `lo ≤ x` (Pydantic's `ge`). -/
 abbrev atLeast (c : Codec α) [NatValue α] (lo : Nat) : Codec {n : α // lo ≤ NatValue.get n} :=
   c.refine (lo ≤ NatValue.get ·) .greaterThanEqual (fun _ => s!"Input should be greater than or equal to {lo}")
@@ -267,6 +346,28 @@ abbrev atLeast (c : Codec α) [NatValue α] (lo : Nat) : Codec {n : α // lo ≤
 abbrev atMost (c : Codec α) [NatValue α] (hi : Nat) : Codec {n : α // NatValue.get n ≤ hi} :=
   c.refine (NatValue.get · ≤ hi) .lessThanEqual (fun _ => s!"Input should be less than or equal to {hi}")
     (JsonSchema.withMaximum hi)
+
+/-- `lo ≤ x` for signed integers. -/
+abbrev intAtLeast (c : Codec α) [IntValue α] (lo : Int) : Codec {n : α // lo ≤ IntValue.get n} :=
+  c.refine (lo ≤ IntValue.get ·) .greaterThanEqual (fun _ => s!"Input should be greater than or equal to {lo}")
+    (JsonSchema.withMinimum lo)
+
+/-- `x ≤ hi` for signed integers. -/
+abbrev intAtMost (c : Codec α) [IntValue α] (hi : Int) : Codec {n : α // IntValue.get n ≤ hi} :=
+  c.refine (IntValue.get · ≤ hi) .lessThanEqual (fun _ => s!"Input should be less than or equal to {hi}")
+    (JsonSchema.withMaximum hi)
+
+/-- At least `n` list items. -/
+abbrev minItems (c : Codec α) [ItemCount α] (n : Nat) : Codec {xs : α // n ≤ ItemCount.get xs} :=
+  c.refine (n ≤ ItemCount.get ·) .listTooShort
+    (fun _ => s!"List should have at least {n} item{if n == 1 then "" else "s"}")
+    (JsonSchema.withMinItems n)
+
+/-- At most `n` list items. -/
+abbrev maxItems (c : Codec α) [ItemCount α] (n : Nat) : Codec {xs : α // ItemCount.get xs ≤ n} :=
+  c.refine (ItemCount.get · ≤ n) .listTooLong
+    (fun _ => s!"List should have at most {n} item{if n == 1 then "" else "s"}")
+    (JsonSchema.withMaxItems n)
 
 /-- `n ≤ s.length` (Pydantic's `min_length`). -/
 abbrev minLength (c : Codec α) [StringValue α] (n : Nat) : Codec {s : α // n ≤ (StringValue.get s).length} :=
@@ -394,6 +495,10 @@ instance {c : Codec α} [LawfulStrict c] : LawfulStrict (list c) where
     exact decodeList_map c.strict p l 0
 
 instance {c : Codec α} : NonNull (list c) := ⟨fun _ h => Json.noConfusion h⟩
+
+/-- Inclusive item-count bounds on a list, with both proofs in a single subtype. -/
+abbrev itemsRange (c : Codec α) (lo hi : Nat) : Codec {xs : List α // lo ≤ xs.length ∧ xs.length ≤ hi} :=
+  combineRefinements (fun (xs : List α) => xs.length ≤ hi) (((list c).minItems lo).maxItems hi)
 
 
 /-! ## Optional values -/

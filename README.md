@@ -24,11 +24,45 @@
 
 # leandantic
 
-Pydantic-style validation for Lean 4. Declare a model once to get a Lean
-structure, JSON validation, structured errors, an encoder and JSON Schema.
-Use the constraints as proofs in the rest of your program.
+Hand-written JSON decoders drift. The decoder, the validation rules, the JSON
+Schema and the proofs each restate the same constraints, and nothing keeps
+them in agreement. leandantic generates all of them from one model
+declaration, and the validated value carries its constraints as proofs.
 
-Try it in your browser at [sample.conao3.com/leandantic/](https://sample.conao3.com/leandantic/).
+See it reject a bad record with Nix and no checkout:
+
+```sh
+nix run github:conao3/lean-leandantic
+```
+
+Before, the input is untyped JSON with three mistakes:
+
+```json
+{"name": 42, "age": 17, "admin": "yes"}
+```
+
+After, every mistake is reported with its path and code:
+
+<!-- example:error-report -->
+```
+3 validation errors for User
+name
+  Input should be a valid string [code=string_type]
+age
+  Input should be greater than or equal to 18 [code=greater_than_equal]
+admin
+  Input should be a valid boolean, unable to interpret input [code=bool_parsing]
+```
+
+A valid record such as `{"name": "Alice", "age": "24"}` becomes a `User` whose
+type proves `18 ≤ age`.
+
+The name joins Lean and [Pydantic](https://docs.pydantic.dev/).
+
+The [live demo](https://sample.conao3.com/leandantic/) runs the validator as
+WebAssembly. Validation happens entirely in your browser, so the JSON you type
+is not sent to a server. Its source is in
+[conao3/sample](https://github.com/conao3/sample/tree/master/demos/leandantic).
 
 ## Install
 
@@ -61,8 +95,8 @@ model User (derive := true) where
 
 example (u : User) : 18 ≤ u.age.val ∧ u.age.val ≤ 120 := u.age.property
 
-example (u : User) {s : String} (h : Model.dumpVerified? u = some s) :
-    VerifiedJson.validateVerified s = .ok u :=
+example (u : User) {s : String} (h : u.dumpVerified? = some s) :
+    User.validateVerified s = .ok u :=
   Model.validateVerified_dumpVerified u h
 ```
 
@@ -96,7 +130,13 @@ example (s : Stay.Checked) : s.val.arrival < s.val.departure := s.property
 Use `Stay.validateJsonChecked` when later code needs the proof. Its result
 is `Except ValidationError Stay.Checked`. The subtype contains a `Stay` and
 a proof of the declared predicate. Multiple checks produce a conjunction in
-declaration order. For parsed JSON, use `Stay.validateChecked`.
+declaration order. For parsed JSON, use `Stay.validateChecked`. For the
+verified parser, use `Stay.validateVerifiedChecked`.
+
+`Stay.Checked` is also a field type. `List Stay.Checked` in another model or in
+`TypeAdapter.ofType` keeps the proof on every element. A model whose fields
+have unconditional laws gives a lawful `Stay.checkedCodec`, so the parent
+round-trips without a hypothesis.
 
 `Stay.validateJson` runs the same checks and returns an ordinary `Stay` on
 success. You can construct a `Stay` by hand, so the round-trip theorem for
@@ -108,35 +148,39 @@ show the proof for nested bookings and dictionaries.
 Enable `model` with `open scoped Leandantic.Syntax` or use
 `leandantic_model` directly. Both support the same declarations.
 
-- Bounds are inclusive. Use natural number literals with `ge`, `le`,
-  `minLength` and `maxLength`. For computed bounds use `Codec.natRange lo hi`
-  or `Codec.lengthRange lo hi`. String length counts Unicode scalar values.
+- Bounds are inclusive constant expressions. `Nat` and `Int` take `ge` and
+  `le`. `String` and `List` take `minLength` and `maxLength`, as in
+  `Int (ge := -10) (le := 10)` or `List String (minLength := 1)`. String
+  length counts Unicode scalar values. Outside the DSL use `Codec.natRange`,
+  `Codec.intRange`, `Codec.lengthRange` and `Codec.itemsRange`.
 - `as "wire_key"` sets the key for input, output, error paths and schema.
-  Duplicate wire keys, contradictory bounds and out-of-range literal
+  Duplicate wire keys, contradictory bounds and out-of-range
   defaults are compile-time errors.
 - Use `:= none` to allow omission of a nullable field. `Option` alone
   accepts JSON null and still requires the key. Missing fields with defaults
   are validated in the selected mode, including checks on nested models.
-- `strict := true` disables coercions recursively. By default, `Nat` accepts
-  `"24"` and `24.0`, and `Bool` accepts `"true"` and `"false"`. Strict
+- `strict := true` disables coercions recursively. By default, `Nat` and `Int`
+  accept `"24"` and `24.0`, and `Bool` accepts `"true"` and `"false"`. Quoted
+  integers are ASCII digits, with an optional minus sign for `Int`. Strict
   integers require a JSON number with stored exponent zero.
 - `extra := .forbid` reports unknown keys alongside field errors. The
   default `.ignore` drops them. Nested models keep their own extra policy.
 - `where "code" at field` attaches an error to that field's wire key.
   Omit `at field` to attach it to the model.
+- A `/-- ... -/` comment before a field documents the structure field.
 
 ### Types, wire formats and dictionaries
 
 Type shorthand uses a `DefaultCodec` instance. It covers `String`, `Bool`,
 `Nat`, `Int`, `Lean.JsonNumber`, existing models, and recursive `List`, `Option`
 and `StringMap` compositions. Explicit codecs still work for aliases, bounds and
-custom formats. Opt into `(derive := true)` for `Repr` and `BEq` when the fields
-support them. `Option (Option α)` cannot distinguish `none` from `some none` on
-the wire. Both encode as JSON null. Its conditional law excludes `some none`.
+custom formats. Opt into `(derive := true)` for `Repr` and `BEq`, or list classes as in
+`(derive := [Repr, DecidableEq])`, when the fields support them. `Option (Option α)`
+cannot distinguish `none` from `some none` on the wire. Both encode as JSON null. Its conditional law excludes `some none`.
 
 | Codec | Wire semantics | JSON Schema |
 |---|---|---|
-| `Codec.int` | Signed, arbitrary-size integer number with stored exponent zero. Lax mode also accepts integer strings. | `integer` |
+| `Codec.int` | Signed, arbitrary-size integer. Lax mode also accepts integral scaled numbers such as `-24.0` and integer strings. | `integer` |
 | `Codec.decimal` | Exact base-ten `Lean.JsonNumber`, preserving mantissa and exponent on JSON values. No binary floating point or string coercion. | `number` |
 | `Codec.date` | Gregorian YYYY-MM-DD, years 0001 to 9999, with leap-year checks. | `string`, format `date` |
 | `Codec.time` | Local HH:MM:SS. No leap seconds, offset or fractional seconds. | `string` with clock pattern |
@@ -148,37 +192,31 @@ the wire. Both encode as JSON null. Its conditional law excludes `some none`.
 
 JSON Schema format annotations do not replace the Lean predicates. Formatted strings
 are subtypes carrying proofs. Dictionaries expose ascending, duplicate-free entries
-through `.val`. Key order is validated with a linear number of adjacent comparisons.
+through `.val`. Build them with `{}` or `StringMap.ofList`, where the last duplicate
+key wins, and read them with `get?`, `keys`, `values` and `size`. Key order is validated with a linear number of adjacent comparisons.
 If values are checked models, the dictionary round-trips when every value satisfies
 its checks. `Windows.roundtrip` in `Examples/Advanced.lean` proves this for every
 key, under the actual hypothesis `kv.2.a < kv.2.b`.
 
 ## Every error, with a path and a code
 
-For example, invalid name, age, and admin fields are reported together.
-
-<!-- example:error-report -->
-```
-3 validation errors for User
-name
-  Input should be a valid string [code=string_type]
-age
-  Input should be greater than or equal to 18 [code=greater_than_equal]
-admin
-  Input should be a valid boolean, unable to interpret input [code=bool_parsing]
-```
-
-Errors are plain data (`loc`, `code`, `msg`, `input`). `toString e` and `e.toJson`
+Errors are plain data (`loc`, `code`, `msg`, `input`) and compare with `==`. `toString e` and `e.toJson`
 show `loc`, `code` and `msg` only. The offending `input` is kept on each
 `ErrorDetail` but printed only on request, with `e.render (withInput := true)` or
 `e.toJson (withInput := true)`. Nested models and lists report precise locations such
 as `members[1].age` or `tags[1]`, using aliased wire keys whenever aliases are configured.
 
+Built-in codecs report built-in `ErrorCode` constructors, except that the
+formatted strings report their format name as a `.custom` code. `Codec.refine`
+reports `value_error` unless you pass a code. A `where` check cannot reuse a
+built-in code name.
+
 ## Input limits and duplicate keys
 
 Before parsing, JSON text is limited to 8 MiB of UTF-8, depth 128, 4,096 digits in
 total across the integer and fractional parts of each number, and exponent
-magnitude 400 by default. Override these with `T.validateJsonWith` and a `JsonLimits` record. The
+magnitude 400 by default. Override these with the second argument, as in
+`T.validateJson s { limits := { maxDepth := 16 } }`. The
 guard walks the string without building a list of characters. Quoted content
 doesn't count toward the numeric or nesting limits. Built-in lax Nat and Int
 coercions separately cap quoted integers at 4,096 digits (excluding the Int
@@ -187,7 +225,10 @@ It does not limit direct numeric Json values. Use strict mode to reject all
 quoted integers.
 
 By default Lean keeps the last occurrence of a repeated object key. To reject
-duplicates, use `T.validateJsonWithOptions { rejectDuplicateKeys := true }`.
+duplicates, use `T.validateJson s { rejectDuplicateKeys := true }`.
+`T.validateJsonChecked` takes the same options. `T.validateJsonWith` and
+`T.validateJsonWithOptions` take the limits or options first for partial
+application, as in `inputs.map (T.validateJsonWithOptions {})`.
 This works inside arrays and nested objects, and treats escaped spellings of
 the same key as duplicates. The first duplicate is reported at its key path.
 The limit and parse-error responses never retain or echo the original text.
@@ -202,7 +243,7 @@ of the human display. `ErrorDetail.toJson` emits `loc` as an array of path segme
 | Path | What Lean proves |
 |---|---|
 | `User.validate u.dumpJsonValue` | Equals `.ok u` for every `u` of a lawful model. |
-| `Model.dumpVerified? u` | If the result is `some s`, `VerifiedJson.validateVerified s` recovers the original lawful model. The proof uses the total printer and parser in [VerifiedJson](Leandantic/VerifiedJson.lean). |
+| `u.dumpVerified?` | If the result is `some s`, `User.validateVerified s` recovers the original lawful model. The proof uses the total printer and parser in [VerifiedJson](Leandantic/VerifiedJson.lean). |
 | `User.validateJson u.dumpJson` | The runtime parser and renderer are partial. `Model.validateJsonWith_dumpJson_of` requires the limit scan to pass and the parser to return the encoded JSON value. |
 
 The verified encoder checks that it can reproduce the exact `Lean.Json` value,
@@ -255,11 +296,13 @@ rather than end-to-end string theorems:
 renders it for display. The schema includes aliases, required fields,
 defaults, nested models, collections, bounds and the extra-key policy.
 Runtime coercions, arbitrary `Codec.refine` predicates and cross-field checks
-remain part of the Lean validator.
+remain part of the Lean validator. JSON Schema `integer` also admits `24.0`,
+which strict mode rejects.
 
 Use `TypeAdapter.ofType` for a scalar or collection, as in the Lake example
-below. A custom `TypeAdapter` can set the codec, title, strictness and input
-options. For hand-written structures see [User](Examples/User.lean) and
+below. Adjust it with `withTitle`, `withStrict` and `withInput`, and render its
+schema with `jsonSchemaString`. In generic code, `TypeAdapter.fromDefault α` is
+lawful given `LawfulDefaultCodec α`. For hand-written structures see [User](Examples/User.lean) and
 [Team](Examples/Team.lean). Low-level `fieldD` trusts its default.
 `fieldDValidated` checks the default on omission.
 

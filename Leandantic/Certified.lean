@@ -1,4 +1,4 @@
-import Leandantic.TypeAdapter
+import Leandantic.VerifiedJson
 
 /-!
 # Checked serialization for the verified parser
@@ -232,7 +232,7 @@ theorem validateVerified_dumpVerified_of_valid (v : α)
     (hv : validate (dumpJsonValue v) = .ok v)
     {s : String} (h : dumpVerified? v = some s) :
     VerifiedJson.validateVerified s = .ok v := by
-  rw [VerifiedJson.validateVerified, VerifiedJson.parseJson_dump h]
+  rw [VerifiedJson.validateVerified, VerifiedJson.validateWith, VerifiedJson.parseJson_dump h]
   exact hv
 
 /-- Successful verified serialization round-trips any lawful model. -/
@@ -243,25 +243,4 @@ theorem validateVerified_dumpVerified [LawfulModel α] (v : α)
 
 end Model
 
-namespace TypeAdapter
-
-/-- Serialize a top-level value via the verified subset. -/
-def dumpVerified? (a : TypeAdapter α) (v : α) : Option String :=
-  VerifiedJson.dump? (a.dumpJsonValue v)
-
-/-- Valid values round-trip in both strict and lax modes. -/
-theorem validateVerified_dumpVerified_of_valid (a : TypeAdapter α) [Codec.On a.codec]
-    (v : α) (hv : a.codec.Valid v) {s : String} (h : a.dumpVerified? v = some s) :
-    a.validateVerified s = .ok v := by
-  rw [validateVerified, VerifiedJson.parseJson_dump h]
-  exact a.validate_dumpJsonValue_of_valid v hv
-
-theorem validateVerified_dumpVerified (a : TypeAdapter α)
-    [Codec.Lawful a.codec] [Codec.LawfulStrict a.codec]
-    (v : α) {s : String} (h : a.dumpVerified? v = some s) :
-    a.validateVerified s = .ok v := by
-  rw [validateVerified, VerifiedJson.parseJson_dump h]
-  exact a.validate_dumpJsonValue v
-
-end TypeAdapter
 end Leandantic

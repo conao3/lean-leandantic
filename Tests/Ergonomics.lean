@@ -41,7 +41,7 @@ model EmptyRange where
 model Duplicate where
   name : String (maxLength := 1) (maxLength := 2)
 
-/-- error: bound 'ge' must be a natural number literal -/
+/-- error: bound 'ge' must be a natural number -/
 #guard_msgs in
 model BadBound where
   age : Nat (ge := -1)

@@ -2,6 +2,7 @@ import Lean.Elab.Command
 import Lean.Elab.SyntheticMVars
 import Leandantic.StringMap
 import Leandantic.Formats
+import Leandantic.Derive
 
 /-!
 # `model` and `leandantic_model`: declare a model once
@@ -21,18 +22,22 @@ model User (derive := true) where
 Optional features on the same declaration:
 - **Type shorthand and explicit codecs**: `DefaultCodec`-backed types (`String`,
   `Nat`, `Int`, `Bool`, `Lean.JsonNumber`, nested models, `List`, `Option`,
-  `StringMap`) with optional `(ge := ...)`, `(le := ...)`, `(minLength := ...)`,
-  `(maxLength := ...)` bounds, or explicit `Codec` expressions.
+  `StringMap`), or explicit `Codec` expressions. `Nat` and `Int` take
+  `(ge := ...)` and `(le := ...)`; `String` and `List` take `(minLength := ...)`
+  and `(maxLength := ...)`. Bounds are constant expressions.
 - **Aliases**: `firstName as "first_name" : String` (controls input key, output
   key, error location, and JSON Schema property name; duplicate keys are
   rejected at compile time).
 - **Model options**: `(strict := true)`, `(extra := .forbid)`, `(derive := true)`
-  (deriving `Repr` and `BEq`), or any combination.
+  (deriving `Repr` and `BEq`) or `(derive := [Repr, DecidableEq])` with an
+  explicit class list, or any combination.
+- **Doc comments**: `/-- ... -/` before a field documents the structure field.
 - **Cross-field checks**: `where "code" [at field] : (fun m => ...) => "message"`
   clauses after fields (`at field` attaches errors to that field's wire key).
   Models whose fields have unconditional laws and no `where` checks get a
   `LawfulModel` instance; models with `where` get proof-carrying validation
-  (`validateChecked`, `validateJsonChecked`) and conditional round-trip
+  (`validateChecked`, `validateJsonChecked`, `validateVerifiedChecked`), a
+  `T.Checked` codec for nesting, and conditional round-trip
   (`validate_dumpJsonValue_of_valid`).
 -/
 
@@ -64,7 +69,54 @@ instance : DefaultCodec Lean.JsonNumber := ⟨Codec.decimal⟩
 instance [DefaultCodec α] : DefaultCodec (List α) := ⟨Codec.list DefaultCodec.codec⟩
 instance [DefaultCodec α] : DefaultCodec (Option α) := ⟨Codec.option DefaultCodec.codec⟩
 instance [DefaultCodec α] : DefaultCodec (StringMap α) := ⟨Codec.stringMap DefaultCodec.codec⟩
-instance (priority := low) [Model α] : DefaultCodec α := ⟨Codec.model α⟩
+instance (priority := low) DefaultCodec.ofModel [Model α] : DefaultCodec α := ⟨Codec.model α⟩
+
+/-- The default codec satisfies both round-trip laws. Use this in contexts where
+`α` is a parameter and its codec is not visible to instance search. -/
+class LawfulDefaultCodec (α : Type) [DefaultCodec α] : Prop where
+  lawful : Codec.Lawful (DefaultCodec.codec (α := α))
+  lawfulStrict : Codec.LawfulStrict (DefaultCodec.codec (α := α))
+
+/-- The default codec never dumps `null`, as required inside `Option`. -/
+class NonNullDefaultCodec (α : Type) [DefaultCodec α] : Prop where
+  nonNull : Codec.NonNull (DefaultCodec.codec (α := α))
+
+instance [DefaultCodec α] [h : LawfulDefaultCodec α] : Codec.Lawful (DefaultCodec.codec (α := α)) :=
+  h.lawful
+instance [DefaultCodec α] [h : LawfulDefaultCodec α] :
+    Codec.LawfulStrict (DefaultCodec.codec (α := α)) := h.lawfulStrict
+instance [DefaultCodec α] [h : NonNullDefaultCodec α] : Codec.NonNull (DefaultCodec.codec (α := α)) :=
+  h.nonNull
+
+instance : LawfulDefaultCodec String := ⟨inferInstanceAs (Codec.Lawful Codec.string), inferInstanceAs (Codec.LawfulStrict Codec.string)⟩
+instance : LawfulDefaultCodec Nat := ⟨inferInstanceAs (Codec.Lawful Codec.nat), inferInstanceAs (Codec.LawfulStrict Codec.nat)⟩
+instance : LawfulDefaultCodec Int := ⟨inferInstanceAs (Codec.Lawful Codec.int), inferInstanceAs (Codec.LawfulStrict Codec.int)⟩
+instance : LawfulDefaultCodec Bool := ⟨inferInstanceAs (Codec.Lawful Codec.bool), inferInstanceAs (Codec.LawfulStrict Codec.bool)⟩
+instance : LawfulDefaultCodec Lean.JsonNumber :=
+  ⟨inferInstanceAs (Codec.Lawful Codec.decimal), inferInstanceAs (Codec.LawfulStrict Codec.decimal)⟩
+instance [DefaultCodec α] [LawfulDefaultCodec α] : LawfulDefaultCodec (List α) :=
+  ⟨inferInstanceAs (Codec.Lawful (Codec.list DefaultCodec.codec)),
+    inferInstanceAs (Codec.LawfulStrict (Codec.list DefaultCodec.codec))⟩
+instance [DefaultCodec α] [LawfulDefaultCodec α] [NonNullDefaultCodec α] : LawfulDefaultCodec (Option α) :=
+  ⟨inferInstanceAs (Codec.Lawful (Codec.option DefaultCodec.codec)),
+    inferInstanceAs (Codec.LawfulStrict (Codec.option DefaultCodec.codec))⟩
+instance [DefaultCodec α] [LawfulDefaultCodec α] : LawfulDefaultCodec (StringMap α) :=
+  ⟨inferInstanceAs (Codec.Lawful (Codec.stringMap DefaultCodec.codec)),
+    inferInstanceAs (Codec.LawfulStrict (Codec.stringMap DefaultCodec.codec))⟩
+instance (priority := low) [Model α] [LawfulModel α] : LawfulDefaultCodec α :=
+  ⟨inferInstanceAs (Codec.Lawful (Codec.model α)), inferInstanceAs (Codec.LawfulStrict (Codec.model α))⟩
+
+instance : NonNullDefaultCodec String := ⟨inferInstanceAs (Codec.NonNull Codec.string)⟩
+instance : NonNullDefaultCodec Nat := ⟨inferInstanceAs (Codec.NonNull Codec.nat)⟩
+instance : NonNullDefaultCodec Int := ⟨inferInstanceAs (Codec.NonNull Codec.int)⟩
+instance : NonNullDefaultCodec Bool := ⟨inferInstanceAs (Codec.NonNull Codec.bool)⟩
+instance : NonNullDefaultCodec Lean.JsonNumber := ⟨inferInstanceAs (Codec.NonNull Codec.decimal)⟩
+instance [DefaultCodec α] : NonNullDefaultCodec (List α) :=
+  ⟨inferInstanceAs (Codec.NonNull (Codec.list DefaultCodec.codec))⟩
+instance [DefaultCodec α] : NonNullDefaultCodec (StringMap α) :=
+  ⟨inferInstanceAs (Codec.NonNull (Codec.stringMap DefaultCodec.codec))⟩
+instance (priority := low) [Model α] : NonNullDefaultCodec α :=
+  ⟨inferInstanceAs (Codec.NonNull (Codec.model α))⟩
 
 /-- Normalize the dictionaries chosen for type shorthand to expose the codec
 combinators to typeclass search, including inside collections. -/
@@ -77,8 +129,27 @@ def materializeDefaultCodec (type : Expr) : MetaM Expr := do
       if dict.isAppOfArity ``DefaultCodec.mk 2 then return .visit dict.appArg!
     return .continue)
 
+/-- Explain named bounds left on a type constructor that has no such argument.
+Functions returning a codec may use these argument names freely. -/
+private partial def rejectMisplacedBounds (stx : Syntax) : TermElabM Unit := do
+  if let `($head:ident $args:term*) := stx then
+    for arg in args do
+      if let `(Lean.Parser.Term.namedArgument| ($k:ident := $_)) := arg then
+        let key := k.getId.eraseMacroScopes
+        if [`ge, `le, `minLength, `maxLength].contains key then
+          let isType ← try
+              withoutErrToSorry do
+                forallTelescopeReducing (← inferType (← elabTerm head none)) fun xs result => do
+                  let names ← xs.mapM fun x => return (← x.fvarId!.getDecl).userName
+                  return result.isSort && !names.contains key
+            catch _ => pure false
+          if isType then
+            throwErrorAt k "bound '{key}' does not apply to '{head}' here: bounds cover a field of type Nat, Int, String or List; use an explicit codec such as 'Codec.refine' or 'Codec.list (Codec.natRange lo hi)'"
+  for child in stx.getArgs do rejectMisplacedBounds child
+
 syntax (name := asCodecStx) "as_codec% " term:max : term
 @[term_elab asCodecStx] def elabAsCodec : TermElab := fun stx _ => do
+  rejectMisplacedBounds stx[1]
   let e ← elabTerm stx[1] none
   synthesizeSyntheticMVarsNoPostponing
   let ty ← whnf (← instantiateMVars (← inferType e))
@@ -118,19 +189,46 @@ elab "leandantic_if_lawful " "[" cs:term,* "]" " then " yes:command " else " no:
     return true
   Lean.Elab.Command.elabCommand (if allLawful then yes else no)
 
+/-- `check_bounds% loKey lo hiKey hi ty c` elaborates `c` after rejecting constant
+bounds of type `ty` that evaluate to an empty range. -/
+syntax (name := checkBoundsStx) "check_bounds% " str term:max str term:max ident term:max : term
+
+@[term_elab checkBoundsStx] def elabCheckBounds : TermElab := fun stx expected => do
+  let `(check_bounds% $loKey $lo $hiKey $hi $ty $c) := stx | throwUnsupportedSyntax
+  let ty ← elabType ty
+  let loExpr ← elabTermEnsuringType lo ty
+  let hiExpr ← elabTermEnsuringType hi ty
+  synthesizeSyntheticMVarsNoPostponing
+  let ordered ← mkDecide (← mkAppM ``LE.le #[← instantiateMVars loExpr, ← instantiateMVars hiExpr])
+  if (← withTransparency .all (whnf ordered)).isConstOf ``Bool.false then
+    throwErrorAt lo "contradictory bounds: '{loKey.getString}' ({loExpr}) exceeds '{hiKey.getString}' ({hiExpr})"
+  elabTerm c expected
+
+/-- Value of an integer literal with an optional minus sign. -/
+private def intLit? (v : Term) : Option Int :=
+  match v with
+  | `(-$n:num) => some (-Int.ofNat n.getNat)
+  | `($n:num) => some (Int.ofNat n.getNat)
+  | _ => none
+
 /-- Lower the built-in field shorthand before ordinary codec elaboration.
-Only applications of Nat and String are special, so explicit codecs and type
-constructors retain Lean's normal argument syntax. -/
+Only applications of Nat, Int, String and List are special, so explicit codecs
+and other type constructors retain Lean's normal argument syntax. -/
 private def expandBounds (c : Term) (d? : Option Term) : MacroM Term := do
   let `($head:ident $args:term*) := c | return c
-  let (loKey, hiKey) ← match head.getId.eraseMacroScopes with
-    | `Nat => pure (`ge, `le)
-    | `String => pure (`minLength, `maxLength)
+  let kind := head.getId.eraseMacroScopes
+  let (loKey, hiKey) ← match kind with
+    | `Nat | `Int => pure (`ge, `le)
+    | `String | `List => pure (`minLength, `maxLength)
     | _ => return c
-  let isNat := loKey == `ge
-  let mut lower : Option Nat := none
-  let mut upper : Option Nat := none
-  for arg in args do
+  let isNamed (arg : Term) := arg.raw.isOfKind ``Lean.Parser.Term.namedArgument
+  if kind == `List && !args.any isNamed then return c
+  let element? := if kind == `List then args[0]? else none
+  if let some element := element? then
+    if isNamed element then Macro.throwErrorAt element "expected the element type before the bounds"
+  let mut lower : Option Term := none
+  let mut upper : Option Term := none
+  for arg in (if element?.isSome then args.extract 1 args.size else args) do
     let `(Lean.Parser.Term.namedArgument| ($k:ident := $v:term)) := arg
       | Macro.throwErrorAt arg s!"expected a named bound '({loKey} := ...)' or '({hiKey} := ...)'"
     let key := k.getId.eraseMacroScopes
@@ -138,29 +236,47 @@ private def expandBounds (c : Term) (d? : Option Term) : MacroM Term := do
       Macro.throwErrorAt k s!"unknown bound '{key}', expected '{loKey}' or '{hiKey}'"
     if (if key == loKey then lower else upper).isSome then
       Macro.throwErrorAt k s!"duplicate bound '{key}'"
-    let some value := v.raw.isNatLit?
-      | Macro.throwErrorAt v s!"bound '{key}' must be a natural number literal"
-    if key == loKey then lower := some value else upper := some value
-  if let (some lo, some hi) := (lower, upper) then
+    if kind != `Int && (intLit? v).any (· < 0) then
+      Macro.throwErrorAt v s!"bound '{key}' must be a natural number"
+    if key == loKey then lower := some v else upper := some v
+  let lowerLit := lower.bind intLit?
+  let upperLit := upper.bind intLit?
+  if let (some lo, some hi) := (lowerLit, upperLit) then
     if lo > hi then
       Macro.throwErrorAt c s!"contradictory bounds: '{loKey}' ({lo}) exceeds '{hiKey}' ({hi})"
   if let some d := d? then
-    let measure := if isNat then d.raw.isNatLit? else d.raw.isStrLit?.map String.length
+    let measure := match kind with
+      | `String => d.raw.isStrLit?.map (Int.ofNat ·.length)
+      | `List => none
+      | _ => intLit? d
     if let some n := measure then
-      if let some lo := lower then
+      if let some lo := lowerLit then
         if n < lo then Macro.throwErrorAt d s!"invalid field default: violates '{loKey} := {lo}'"
-      if let some hi := upper then
+      if let some hi := upperLit then
         if n > hi then Macro.throwErrorAt d s!"invalid field default: violates '{hiKey} := {hi}'"
+  let element ← match element? with
+    | some e => `(as_codec% ($e))
+    | none => pure c
   match lower, upper with
   | some lo, some hi =>
-    if isNat then `(Leandantic.Codec.natRange $(quote lo) $(quote hi))
-    else `(Leandantic.Codec.lengthRange $(quote lo) $(quote hi))
-  | some lo, none =>
-    if isNat then `(Leandantic.Codec.nat.atLeast $(quote lo))
-    else `(Leandantic.Codec.string.minLength $(quote lo))
-  | none, some hi =>
-    if isNat then `(Leandantic.Codec.nat.atMost $(quote hi))
-    else `(Leandantic.Codec.string.maxLength $(quote hi))
+    let range ← match kind with
+      | `Nat => `(Leandantic.Codec.natRange ($lo) ($hi))
+      | `Int => `(Leandantic.Codec.intRange ($lo) ($hi))
+      | `String => `(Leandantic.Codec.lengthRange ($lo) ($hi))
+      | _ => `(Leandantic.Codec.itemsRange $element ($lo) ($hi))
+    if lowerLit.isSome && upperLit.isSome then return range
+    let ty ← if kind == `Int then `(Int) else `(Nat)
+    `(check_bounds% $(quote loKey.toString) ($lo) $(quote hiKey.toString) ($hi) $(⟨ty.raw⟩) ($range))
+  | some lo, none => match kind with
+    | `Nat => `(Leandantic.Codec.nat.atLeast ($lo))
+    | `Int => `(Leandantic.Codec.int.intAtLeast ($lo))
+    | `String => `(Leandantic.Codec.string.minLength ($lo))
+    | _ => `(Leandantic.Codec.minItems (Leandantic.Codec.list $element) ($lo))
+  | none, some hi => match kind with
+    | `Nat => `(Leandantic.Codec.nat.atMost ($hi))
+    | `Int => `(Leandantic.Codec.int.intAtMost ($hi))
+    | `String => `(Leandantic.Codec.string.maxLength ($hi))
+    | _ => `(Leandantic.Codec.maxItems (Leandantic.Codec.list $element) ($hi))
   | none, none => return c
 
 declare_syntax_cat leandantic_opt
@@ -168,8 +284,8 @@ syntax ident " := " term : leandantic_opt
 
 declare_syntax_cat leandantic_item
 
-/-- One model field: `name [as "alias"] : codec [:= default]`. -/
-syntax withPosition(ident (&"as" str)? " : " term (" := " term)?) : leandantic_item
+/-- One model field: `[/-- doc -/] name [as "alias"] : codec [:= default]`. -/
+syntax withPosition((docComment)? ident (&"as" str)? " : " term (" := " term)?) : leandantic_item
 
 /-- One cross-field validation check: `where "code" : pred => "message"`. -/
 syntax withPosition("where " str (&"at" ident)? " : " term " => " str) : leandantic_item
@@ -191,7 +307,7 @@ macro_rules
     let mk (s : Name) : Ident := mkIdent (tn ++ s)
     let mut isStrict := false
     let mut forbidExtra := false
-    let mut deriveInstances := false
+    let mut deriveClasses : Array Term := #[]
     let mut seenOptions : Array Name := #[]
     if let some optArr := opts then
       for opt in optArr.getElems do
@@ -209,9 +325,10 @@ macro_rules
             | _ => Macro.throwErrorAt v "leandantic_model: `strict` must be `true` or `false`"
           | `derive =>
             match v with
-            | `(true) => deriveInstances := true
-            | `(false) => deriveInstances := false
-            | _ => Macro.throwErrorAt v "leandantic_model: `derive` must be `true` or `false`"
+            | `(true) => deriveClasses := #[← `(Repr), ← `(BEq)]
+            | `(false) => deriveClasses := #[]
+            | `([$classes:ident,*]) => deriveClasses := classes.getElems.map fun c => ⟨c.raw⟩
+            | _ => Macro.throwErrorAt v "leandantic_model: `derive` must be `true`, `false` or a list of class names"
           | `extra =>
             match v with
             | `(.forbid) => forbidExtra := true
@@ -221,6 +338,7 @@ macro_rules
         | _ => Macro.throwUnsupported
     let mut helperDecls : Array Command := #[]
     let mut names : Array Ident := #[]
+    let mut fieldDocs : Array (Option (TSyntax ``Lean.Parser.Command.docComment)) := #[]
     let mut tys : Array Term := #[]
     let mut defs : Array (Option Term) := #[]
     let mut flds : Array Term := #[]
@@ -228,21 +346,26 @@ macro_rules
     let mut codecs : Array Term := #[]
     let mut predicates : Array Term := #[]
     let mut fieldProofs : Array Term := #[]
+    let mut lawfulProofs : Array Term := #[]
     let mut cursor ← `(ha)
     let mut seenKeys : Array (String × String) := #[]
     let reserved : List Name := [`mk, `rec, `recOn, `casesOn, `noConfusion, `noConfusionType,
       `toCtorIdx, `ctorIdx, `ctorElim, `below, `brecOn, `sizeOf_spec, `ext, `ext_iff, `beq,
       `baseSchema, `checks, `schema, `Valid, `schema_at_valid, `onModel, `lawfulModel, `validate,
-      `validateJson, `validateJsonWith, `validateJsonWithOptions, `dumpJsonValue, `dumpJson,
+      `validateJson, `validateJsonWith, `validateJsonWithOptions, `validateVerified, `dumpJsonValue,
+      `dumpJson, `dumpVerified?,
       `jsonSchema, `jsonSchemaString, `validate_dumpJsonValue, `validate_dumpJsonValue_of_valid,
       `dump_keys, `validate_rejects_unknown, `validate_ignores_unknown, `validate_checks_ok]
     let checkReserved : List Name :=
-      [`Meets, `Checked, `checks_iff, `validateChecked, `validateJsonChecked]
+      [`Meets, `Checked, `checks_iff, `validateChecked, `validateJsonChecked,
+        `validateVerifiedChecked, `decidableMeets, `checkedCodec, `checkedDefaultCodec,
+        `checkedNonNullDefaultCodec, `checkedLawful, `checkedLawfulStrict,
+        `checkedLawfulDefaultCodec]
     let mut checkTerms : Array Term := #[]
     let mut conditions : Array Term := #[]
     for item in items do
       match item with
-      | `(leandantic_item| $n:ident $[as $alias?]? : $c:term $[:= $d?]?) =>
+      | `(leandantic_item| $[$fieldDoc?:docComment]? $n:ident $[as $alias?]? : $c:term $[:= $d?]?) =>
         let fieldId := n.getId.eraseMacroScopes
         let fieldName := fieldId.toString (escape := false)
         checkNotReservedField reserved "name" n
@@ -278,6 +401,10 @@ macro_rules
           | some d => `(Leandantic.ObjCodec.At.fieldDValidated' $(quote key) $codecTerm ($d) $getter a $h b)
           | none => `(Leandantic.ObjCodec.At.field' $(quote key) $codecTerm $getter a $h b)
         fieldProofs := fieldProofs.push fp
+        lawfulProofs := lawfulProofs.push (← match d? with
+          | some d => `(Leandantic.ObjCodec.At.fieldDValidatedLawful $(quote key) $codecTerm ($d) $getter a b)
+          | none => `(Leandantic.ObjCodec.At.fieldLawful $(quote key) $codecTerm $getter a b))
+        fieldDocs := fieldDocs.push fieldDoc?
         cursor ← `(($cursor).2)
         names := names.push n
         tys := tys.push fieldTy
@@ -317,10 +444,12 @@ macro_rules
     let mut pred ← if checkTerms.isEmpty then `(True) else `(($checks).Passes a)
     for fieldPred in predicates.reverse do
       pred ← `($fieldPred ∧ $pred)
-    let mut pf ← `(Leandantic.ObjCodec.At.map' $(mk `mk) $(fieldProofs[0]!))
-    for f in fieldProofs[1:] do
-      pf ← `(Leandantic.ObjCodec.At.seq' $pf $f)
-    if forbidExtra then pf ← `(Leandantic.ObjCodec.At.forbid' $pf)
+    let combine (proofs : Array Term) : MacroM Term := do
+      let mut pf ← `(Leandantic.ObjCodec.At.map' $(mk `mk) $(proofs[0]!))
+      for f in proofs[1:] do
+        pf ← `(Leandantic.ObjCodec.At.seq' $pf $f)
+      if forbidExtra then `(Leandantic.ObjCodec.At.forbid' $pf) else return pf
+    let mut pf ← combine fieldProofs
     if !checkTerms.isEmpty then pf ← `(Leandantic.ObjCodec.At.check' $checks $cursor $pf)
     let atProof ← `(fun a ha b => $pf)
     let atThm := mk `schema_at_valid
@@ -373,10 +502,24 @@ macro_rules
       let checked := mk `Checked
       let checkIff := mk `checks_iff
       let validateChecked := mk `validateChecked
+      let checkedCodec := mk `checkedCodec
+      let lawfulAt ← `(fun a h b => Leandantic.ObjCodec.At.check' $checks
+        (fun p => ($checkIff a p).mpr h) $(← combine lawfulProofs))
+      let noLaws ← `(section end)
+      let checkedLaws ← `(section
+        instance $(mk `checkedLawful):ident : Leandantic.Codec.Lawful $checkedCodec :=
+          Leandantic.Codec.checkedModel_lawful $lawfulAt (by decide)
+        instance $(mk `checkedLawfulStrict):ident : Leandantic.Codec.LawfulStrict $checkedCodec :=
+          Leandantic.Codec.checkedModel_lawfulStrict $lawfulAt (by decide)
+        instance $(mk `checkedLawfulDefaultCodec):ident : Leandantic.LawfulDefaultCodec $checked :=
+          ⟨inferInstanceAs (Leandantic.Codec.Lawful $checkedCodec),
+            inferInstanceAs (Leandantic.Codec.LawfulStrict $checkedCodec)⟩
+        end)
       for n in names do
         checkNotReservedField checkReserved "check name" n
       `(section
         def $meets (a : $t) : Prop := $condition
+        instance $(mk `decidableMeets):ident : DecidablePred $meets := fun a => inferInstanceAs (Decidable $condition)
         abbrev $checked := { a : $t // $meets a }
         theorem $checkIff (a : $t) (p : Leandantic.Path) :
             ($checks).check p a = #[] ↔ $meets a := by
@@ -396,10 +539,21 @@ macro_rules
           match opts.parse s with
           | .ok j => $validateChecked j
           | .error e => .error { title := Leandantic.Model.name $t, errors := #[e] }
+        def $(mk `validateVerifiedChecked) (s : String) : Except Leandantic.ValidationError $checked :=
+          Leandantic.VerifiedJson.validateWith (Leandantic.Model.name $t) $validateChecked s
+        abbrev $checkedCodec : Leandantic.Codec $checked :=
+          Leandantic.Codec.checkedModel $t $meets
+            (fun _ _ _ h => ($checkIff _ _).mp (Leandantic.Model.decodeAt_withCheck_ok rfl h))
+            (fun _ _ _ h => ($checkIff _ _).mp (Leandantic.Model.decodeAtStrict_withCheck_ok rfl h))
+        instance $(mk `checkedDefaultCodec):ident : Leandantic.DefaultCodec $checked := ⟨$checkedCodec⟩
+        instance $(mk `checkedNonNullDefaultCodec):ident : Leandantic.NonNullDefaultCodec $checked :=
+          ⟨inferInstanceAs (Leandantic.Codec.NonNull $checkedCodec)⟩
+        leandantic_if_lawful [$codecs,*] then $checkedLaws else $noLaws
         end)
-    let deriveCmd ← if deriveInstances then `(deriving instance Repr, BEq for $t) else `(section end)
+    let deriveCmd ← if deriveClasses.isEmpty then `(section end)
+      else `(deriving instance $[$deriveClasses:term],* for $t)
     let mainCmd ← `($[$doc?:docComment]? structure $t:ident where
-        $[$names:ident : $tys $[:= $defs]?]*
+        $[$[$fieldDocs:docComment]? $names:ident : $tys $[:= $defs]?]*
       $deriveCmd:command
       def $base : Leandantic.ObjCodec $t $t := $baseBody
       def $checks : Leandantic.ModelCheck $t := Leandantic.ModelCheck.all $chkList

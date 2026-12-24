@@ -5,27 +5,46 @@ strings retain their original spelling and carry proofs of their lexical checks.
 namespace Leandantic.Codec
 open Lean
 
-/-- Signed integer; lax mode also accepts decimal integer strings. A JSON number
-with a nonzero stored decimal exponent is not an integer token in this codec. -/
+/-- Signed integer, *lax* like `Codec.nat`: accepts `-24`, `-24.0` and `"-24"`.
+Strict mode accepts only JSON numbers with stored exponent zero. -/
 def int : Codec Int where
   decode p j := match j with
     | .num ⟨n, 0⟩ => .ok n
+    | .num ⟨m, e + 1⟩ =>
+      match decimalInt? m (e + 1) with
+      | some n => .ok n
+      | none => .fail p .intType "Input should be a valid integer, got a fractional number" j
     | .str s =>
       match checkIntegerCoercion s true with
       | .tooManyDigits =>
-        .fail p (.custom "int_parsing") s!"Quoted signed integer exceeds {maxCoercionDigits} digits"
+        .fail p .intParsing s!"Input should be a valid integer, quoted value exceeds {maxCoercionDigits} digits"
       | .invalidLargeInput =>
-        .fail p (.custom "int_parsing") "Expected a signed integer"
+        .fail p .intParsing "Input should be a valid integer, unable to parse string as an integer"
       | .withinLimit =>
-        match s.toInt? with
+        match asciiInt? s with
         | some n => .ok n
-        | none => .fail p (.custom "int_parsing") "Expected a signed integer" j
-    | _ => .fail p (.custom "int_type") "Expected a signed integer" j
+        | none => .fail p .intParsing "Input should be a valid integer, unable to parse string as an integer" j
+    | _ => .fail p .intType "Input should be a valid integer" j
   decodeStrict p j := match j with
     | .num ⟨n, 0⟩ => .ok n
-    | _ => .fail p (.custom "int_type") "Expected an integer JSON number" j
+    | .num _ => .fail p .intType "Input should be a valid integer without a fractional part or exponent" j
+    | _ => .fail p .intType "Input should be a valid integer" j
   encode n := .num ⟨n, 0⟩
   jsonSchema := Json.mkObj [("type", "integer")]
+
+/-- A JSON number decodes to precisely its mathematical value when that value
+is an integer, regardless of its stored scale. -/
+theorem int_decode_decimal_iff (p : Path) (m : Int) (scale : Nat) (n : Int) :
+    int.decode p (.num ⟨m, scale⟩) = .ok n ↔ m = n * 10 ^ scale := by
+  cases scale with
+  | zero => simp [int]
+  | succ e =>
+    rw [← decimalInt?_iff]
+    cases h : decimalInt? m (e + 1) <;> simp [int, h, Validated.fail]
+
+/-- Inclusive signed-integer bounds, with both proofs in a single subtype. -/
+abbrev intRange (lo hi : Int) : Codec {n : Int // lo ≤ n ∧ n ≤ hi} :=
+  combineRefinements (· ≤ hi) ((int.intAtLeast lo).intAtMost hi)
 
 instance : Lawful int := ⟨fun _ _ => rfl⟩
 instance : LawfulStrict int := ⟨fun _ _ => rfl⟩
@@ -35,7 +54,7 @@ instance : NonNull int := ⟨fun _ h => Json.noConfusion h⟩
 def decimal : Codec JsonNumber where
   decode p j := match j with
     | .num n => .ok n
-    | _ => .fail p (.custom "decimal_type") "Expected a decimal JSON number" j
+    | _ => .fail p .decimalType "Input should be a valid decimal number" j
   encode := .num
   jsonSchema := Json.mkObj [("type", "number")]
 
@@ -1153,7 +1172,7 @@ end Format
 
 /-- A format is an annotation; the Lean predicate specifies the exact accepted subset. -/
 abbrev formatted (label : String) (test : String → Bool) (schema : Json → Json) :=
-  string.refine (fun s => test s = true) (.custom label) (fun _ => "Invalid " ++ label) schema
+  string.refine (fun s => test s = true) (.custom label) (fun _ => "Input should be a valid " ++ label) schema
 
 private def datePattern : String :=
   "(000[1-9]|00[1-9][0-9]|0[1-9][0-9]{2}|[1-9][0-9]{3})-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])"
@@ -1178,7 +1197,8 @@ abbrev email := formatted "email" Format.email (JsonSchema.setProp "format" "ema
 at construction so the emitted JSON Schema always has a nonempty enum. -/
 abbrev enumString (first : String) (rest : List String := []) :=
   let values := (first :: rest).eraseDups
-  string.refine (fun s => s ∈ values) (.custom "enum") (fun _ => "Expected one of: " ++ String.intercalate ", " values)
+  string.refine (fun s => s ∈ values) .enum
+    (fun _ => "Input should be one of: " ++ String.intercalate ", " values)
     (JsonSchema.setProp "enum" (.arr (values.map Json.str).toArray))
 
 end Leandantic.Codec

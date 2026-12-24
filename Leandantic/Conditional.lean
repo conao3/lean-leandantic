@@ -25,6 +25,13 @@ instance {c : Codec α} [On c] {P : α → Prop} [DecidablePred P] {code : Error
   lax a h p := by simp only [refine, On.lax a.val h p, a.property, dite_true]
   strict a h p := by simp only [refine, On.strict a.val h p, a.property, dite_true]
 
+/-- Fallback for refinements of codecs that round-trip only conditionally. -/
+instance (priority := 50) {P Q : α → Prop} {c : Codec {x : Subtype P // Q x.val}} [On c] :
+    On (combineRefinements Q c) where
+  Valid x := c.Valid ⟨⟨x.val, x.property.1⟩, x.property.2⟩
+  lax x h p := by simp only [combineRefinements, On.lax _ h p, Validated.map]
+  strict x h p := by simp only [combineRefinements, On.strict _ h p, Validated.map]
+
 theorem decodeList_on (c : Codec α) (vs : List α) (p : Path) (i : Nat)
     (h : ∀ a ∈ vs, ∀ q, c.decode q (c.encode a) = .ok a) :
     decodeList c p i (vs.map c.encode) = .ok vs := by
@@ -78,6 +85,19 @@ theorem field' (key : String) (c : Codec α) [Codec.On c] (g : σ → α) (s : �
   intro p l hl
   have hk := hl _ (List.mem_singleton.mpr rfl)
   cases b <;> simp [field, hk, Codec.On.lax _ h, Codec.On.strict _ h]
+
+/-- A lawful field needs no assumption about the stored value. -/
+theorem fieldLawful (key : String) (c : Codec α) [Codec.Lawful c] [Codec.LawfulStrict c]
+    (g : σ → α) (s : σ) (b : Bool) : (field key c g).At s (g s) b := by
+  intro p l hl
+  have hk := hl _ (List.mem_singleton.mpr rfl)
+  cases b <;> simp [field, hk, Codec.Lawful.roundTrip, Codec.LawfulStrict.roundTripStrict]
+
+theorem fieldDValidatedLawful (key : String) (c : Codec α) [Codec.Lawful c] [Codec.LawfulStrict c]
+    (d : α) (g : σ → α) (s : σ) (b : Bool) : (fieldDValidated key c d g).At s (g s) b := by
+  intro p l hl
+  have hk := hl _ (List.mem_singleton.mpr rfl)
+  cases b <;> simp [fieldDValidated, hk, Codec.Lawful.roundTrip, Codec.LawfulStrict.roundTripStrict]
 
 theorem fieldD' (key : String) (c : Codec α) [Codec.On c] (d : α) (g : σ → α) (s : σ)
     (h : c.Valid (g s)) (b : Bool) : (fieldD key c d g).At s (g s) b := by
@@ -137,5 +157,58 @@ theorem Model.decode_dump_on [Model α] (a : α) (b : Bool) (h : (schema (α := 
   cases b <;> cases hp : oc.extra <;>
     simp_all [decodeAt, decodeAtStrict, dumpJsonValue, Json.mkObj, ← show oc = schema (α := α) from rfl,
       Validated.map, Validated.seq]
+
+section CheckedModel
+variable {α : Type} [Model α] {Q : α → Prop}
+  {lax : ∀ p j a, Model.decodeAt (α := α) p j = .ok a → Q a}
+  {strict : ∀ p j a, Model.decodeAtStrict (α := α) p j = .ok a → Q a}
+
+/-- Nested model codec that keeps the proof `Q` established by the model's own
+cross-field checks. Wire format, errors and schema equal those of `Codec.model`. -/
+def Codec.checkedModel (α : Type) [Model α] (Q : α → Prop)
+    (lax : ∀ p j a, Model.decodeAt (α := α) p j = .ok a → Q a)
+    (strict : ∀ p j a, Model.decodeAtStrict (α := α) p j = .ok a → Q a) : Codec {a : α // Q a} where
+  decode p j := match h : Model.decodeAt p j with
+    | .ok a => .ok ⟨a, lax p j a h⟩
+    | .err e => .err e
+  decodeStrict p j := match h : Model.decodeAtStrict p j with
+    | .ok a => .ok ⟨a, strict p j a h⟩
+    | .err e => .err e
+  encode a := Model.dumpJsonValue a.val
+  jsonSchema := Model.jsonSchemaInline (α := α)
+
+private theorem checkedModel_decode {a : {a : α // Q a}} {p : Path} {j : Json}
+    (h : Model.decodeAt p j = .ok a.val) :
+    (Codec.checkedModel α Q lax strict).decode p j = .ok a := by
+  simp only [Codec.checkedModel]
+  split <;> simp_all
+
+private theorem checkedModel_decodeStrict {a : {a : α // Q a}} {p : Path} {j : Json}
+    (h : Model.decodeAtStrict p j = .ok a.val) :
+    (Codec.checkedModel α Q lax strict).decodeStrict p j = .ok a := by
+  simp only [Codec.checkedModel]
+  split <;> simp_all
+
+instance : Codec.NonNull (Codec.checkedModel α Q lax strict) := ⟨fun _ h => Json.noConfusion h⟩
+
+/-- Fallback for checked models whose fields round-trip only conditionally. -/
+instance (priority := 50) [Codec.On (Codec.model α)] :
+    Codec.On (Codec.checkedModel α Q lax strict) where
+  Valid a := (Codec.model α).Valid a.val
+  lax a h p := checkedModel_decode (Codec.On.lax (c := Codec.model α) a.val h p)
+  strict a h p := checkedModel_decodeStrict (Codec.On.strict (c := Codec.model α) a.val h p)
+
+theorem Codec.checkedModel_lawful
+    (h : ∀ a, Q a → ∀ b, (Model.schema (α := α)).At a a b)
+    (hnd : (Model.schema (α := α)).keys.Nodup) : Codec.Lawful (Codec.checkedModel α Q lax strict) :=
+  ⟨fun a p => checkedModel_decode (Model.decode_dump_on a.val false (h a.val a.property false) hnd p)⟩
+
+theorem Codec.checkedModel_lawfulStrict
+    (h : ∀ a, Q a → ∀ b, (Model.schema (α := α)).At a a b)
+    (hnd : (Model.schema (α := α)).keys.Nodup) :
+    Codec.LawfulStrict (Codec.checkedModel α Q lax strict) :=
+  ⟨fun a p => checkedModel_decodeStrict (Model.decode_dump_on a.val true (h a.val a.property true) hnd p)⟩
+
+end CheckedModel
 
 end Leandantic

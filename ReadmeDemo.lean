@@ -13,6 +13,6 @@ model User (derive := true) where
 
 example (u : User) : 18 ≤ u.age.val ∧ u.age.val ≤ 120 := u.age.property
 
-example (u : User) {s : String} (h : Model.dumpVerified? u = some s) :
-    VerifiedJson.validateVerified s = .ok u :=
+example (u : User) {s : String} (h : u.dumpVerified? = some s) :
+    User.validateVerified s = .ok u :=
   Model.validateVerified_dumpVerified u h

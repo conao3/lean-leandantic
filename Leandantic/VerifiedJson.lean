@@ -400,12 +400,18 @@ def parse (s : String) : Option VJson :=
 def parseJson (s : String) : Option Json :=
   (parse s).map VJson.toJson
 
+/-- Parse with the verified parser, then run `validate`. Text outside the verified
+subset is reported as `json_invalid` under `title`. -/
+def validateWith (title : String) (validate : Json → Except ValidationError α) (s : String) :
+    Except ValidationError α :=
+  match parseJson s with
+  | none => .error ⟨title, #[{
+      loc := #[], code := .jsonInvalid, msg := "Invalid JSON for the verified subset" }]⟩
+  | some j => validate j
+
 /-- Validate a JSON string with the verified parser and a Leandantic `Model`. -/
 def validateVerified {α : Type} [Model α] (s : String) : Except ValidationError α :=
-  match parseJson s with
-  | none =>
-    .error ⟨Model.name (α := α), #[ErrorDetail.mk #[] .jsonInvalid "Invalid JSON (verified subset)" none]⟩
-  | some j => Model.validate j
+  validateWith (Model.name α) Model.validate s
 
 /-! ### Fuel bound and round-trip proof -/
 
@@ -717,7 +723,7 @@ theorem parseJson_print (v : VJson) (h : v.Supported) :
 theorem validateVerified_of_dumpJsonValue {α : Type} [Model α] [LawfulModel α]
     (a : α) (v : VJson) (hsup : v.Supported) (heq : v.toJson = Model.dumpJsonValue a) :
     validateVerified (α := α) (print v) = .ok a := by
-  simp only [validateVerified, parseJson_print v hsup, heq]
+  simp only [validateVerified, validateWith, parseJson_print v hsup, heq]
   exact Model.validate_dumpJsonValue a
 
 end Leandantic.VerifiedJson
