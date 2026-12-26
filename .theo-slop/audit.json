@@ -1,0 +1,45 @@
+{
+  "base": "49a685f67dd5a87d7569fc9795253b0887126d54",
+  "stage": 1,
+  "status": "evidence_only",
+  "findings": [
+    {
+      "id": "S1",
+      "kind": "redundant_guard",
+      "location": "Leandantic/Formats.lean:126-134",
+      "evidence": "Format.email exits for utf8ByteSize > 254. Every remaining string has at most 254 Unicode scalars, so s.length <= 254 always holds.",
+      "verify": "Prove the implication by counting at least one UTF-8 byte per Unicode scalar. Retain the early byte check and the independent local part and label bounds. Recheck Tests/Formats.lean:83-102."
+    },
+    {
+      "id": "S2",
+      "kind": "duplicate_predicate",
+      "location": "Leandantic/Codec.lean:76-77,93-99",
+      "evidence": "canCoerceInteger has only its definition in git grep at the base. checkIntegerCoercion repeats the same byte cap with the same optional leading minus allowance.",
+      "verify": "Unfold both definitions and compare the withinLimit branch for both signed values. Reuse the public predicate without deleting it. Keep the two distinct oversized outcomes."
+    },
+    {
+      "id": "T1",
+      "kind": "weak_assertions",
+      "location": "Tests/Formats.lean:107-111",
+      "evidence": "The exact schema claim checks only a substring. Even a schema consisting solely of an additionalProperties key with the wrong value passes that clause. An always-true BEq passes p == p.",
+      "verify": "Keep the defaults and instance checks. Compare against a distinct record and check the actual expected property schemas, required keys and extra policy."
+    },
+    {
+      "id": "T2",
+      "kind": "missing_boundary_case",
+      "location": "Tests/JsonInput.lean:9-13",
+      "evidence": "The whitespace claim exercises only two quotes and one three-byte character. Trimming outer whitespace before the byte count would pass both checks.",
+      "verify": "Keep the current UTF-8 cases. Add a leading space to the five-byte document with maxBytes 5 and require a redacted json_too_large."
+    },
+    {
+      "id": "T3",
+      "kind": "weak_assertion",
+      "location": "Tests/JsonInput.lean:33-36",
+      "evidence": "The valid corpus compares two optional results. Both parsers rejecting a valid fixture produces none == none, so shared rejection satisfies the acceptance check.",
+      "verify": "Substitute a truncated document in the valid corpus to demonstrate the false pass. Require two successes with equal values here. Preserve the separate mixed parity corpus at lines 50-60."
+    }
+  ],
+  "confirmed_runtime_bugs": [],
+  "duplicate_tests_to_delete": [],
+  "unnecessary_sleeps": []
+}

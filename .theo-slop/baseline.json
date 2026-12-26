@@ -1,0 +1,70 @@
+{
+  "base": "49a685f67dd5a87d7569fc9795253b0887126d54",
+  "lean": "Lean (version 4.35.0, x86_64-unknown-linux-gnu, commit eb6cafb7290e8bd5f2937522d8d804f58f02bafc, Release)",
+  "command": ".lake/build/bin/leandantic_test",
+  "method": "Serial fresh processes after lake test, perf_counter_ns through captured output and exit. Counts are runtime checks.",
+  "runs": [
+    {
+      "wall_ns": 167624630,
+      "passed": 236,
+      "failed": 0,
+      "exit": 0
+    },
+    {
+      "wall_ns": 148904626,
+      "passed": 236,
+      "failed": 0,
+      "exit": 0
+    },
+    {
+      "wall_ns": 138357004,
+      "passed": 236,
+      "failed": 0,
+      "exit": 0
+    },
+    {
+      "wall_ns": 134573811,
+      "passed": 236,
+      "failed": 0,
+      "exit": 0
+    },
+    {
+      "wall_ns": 139142634,
+      "passed": 236,
+      "failed": 0,
+      "exit": 0
+    },
+    {
+      "wall_ns": 139310398,
+      "passed": 236,
+      "failed": 0,
+      "exit": 0
+    },
+    {
+      "wall_ns": 139308745,
+      "passed": 236,
+      "failed": 0,
+      "exit": 0
+    },
+    {
+      "wall_ns": 135914286,
+      "passed": 236,
+      "failed": 0,
+      "exit": 0
+    },
+    {
+      "wall_ns": 143009748,
+      "passed": 236,
+      "failed": 0,
+      "exit": 0
+    },
+    {
+      "wall_ns": 133509560,
+      "passed": 236,
+      "failed": 0,
+      "exit": 0
+    }
+  ],
+  "median_wall_ns": 139225689.5,
+  "observed_flakes": 0
+}
