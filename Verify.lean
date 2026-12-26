@@ -257,3 +257,6 @@ end RefinedCombinatorModel
 #print axioms Leandantic.JsonOutput.number_has_exponent_iff
 #print axioms Leandantic.JsonOutput.number_has_dot_iff
 #print axioms Leandantic.JsonOutput.scan_number_eq_none
+#print axioms Messaging.Event.fromJson_toJson
+#print axioms Messaging.Event.validate_dumpJsonValue
+#print axioms Messaging.Batch.validate_dumpJsonValue

@@ -198,6 +198,60 @@ If values are checked models, the dictionary round-trips when every value satisf
 its checks. `Windows.roundtrip` in `Examples/Advanced.lean` proves this for every
 key, under the actual hypothesis `kv.2.a < kv.2.b`.
 
+## Tagged unions
+
+Use `derive_tagged` on a nonempty, nonrecursive inductive without parameters or
+indices. Each constructor takes zero arguments or one payload with a
+`LawfulDefaultCodec`. Group multiple fields in a model. For a model with
+cross-field checks, use its proof-carrying `T.Checked` type as the payload.
+
+<!-- example:tagged -->
+```lean
+import Leandantic
+
+namespace Messaging
+open Leandantic
+open scoped Leandantic.Syntax
+
+model Message (extra := .forbid, derive := true) where
+  body : String (minLength := 1)
+  priority as "level" : Nat
+
+inductive Event where
+  | idle
+  | retry (seconds : Nat)
+  | sent (message : Message)
+  deriving BEq, Repr
+
+derive_tagged Event (discriminator := "kind") [sent => "message.sent"]
+
+model Batch (derive := true) where
+  events : List Event
+
+end Messaging
+```
+
+`Event.idle` encodes as `{"kind":"idle"}` and `Event.retry 2` as
+`{"kind":"retry","value":2}`. A sent message uses
+`{"kind":"message.sent","value":{"body":"hello","level":3}}`.
+With just `derive_tagged Event`, the discriminator is `"type"` and each tag
+is the constructor name. Tags are case-sensitive and unique. The discriminator
+cannot be `"value"`. Payloads require the `value` key even for an explicit
+`null`. The union ignores extra keys, and payload models enforce their own
+extra-key policies.
+
+`Event.validateJson` and `Event.validate` report missing, non-string and
+unknown tags at `kind`. Only the selected payload is validated. A bad priority
+in a batch has a path such as `events[0].value.level`. Use
+`Event.adapter.withStrict` to disable coercion throughout the payload.
+`Event.jsonSchema` lists each tag as a `const` in a `oneOf` branch and names
+the tag field in `discriminator.propertyName`.
+
+`Event.fromJson_toJson` proves the Lean JSON instance round trip.
+`Event.validate_dumpJsonValue` proves the structured validation round trip.
+`Event.codec` has both strict and lax round-trip laws and composes with
+`Option`, lists, models and other tagged unions.
+
 ## Every error, with a path and a code
 
 Errors are plain data (`loc`, `code`, `msg`, `input`) and compare with `==`. `toString e` and `e.toJson`

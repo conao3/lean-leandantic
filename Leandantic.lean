@@ -14,6 +14,7 @@ import Leandantic.Certified
 import Leandantic.Derive
 import Leandantic.DSL
 import Leandantic.TypeAdapter
+import Leandantic.Tagged
 
 /-!
 # Leandantic

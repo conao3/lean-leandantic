@@ -54,6 +54,7 @@ def check_blocks(readme: Path) -> None:
     text = readme.read_text(encoding="utf-8")
     markers = {
         "quickstart": ("lean", ROOT / "ReadmeDemo.lean"),
+        "tagged": ("lean", ROOT / "Examples/Tagged.lean"),
         "stay": ("lean", ROOT / "Examples/Stay.lean"),
         "local-dependency": ("toml", ROOT / "scripts/consumer/lakefile.toml"),
         "local-consumer": ("lean", ROOT / "scripts/consumer/Consumer.lean"),
