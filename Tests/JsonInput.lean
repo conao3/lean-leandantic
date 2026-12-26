@@ -33,7 +33,9 @@ def run (ref : IO.Ref Stats) : IO Unit := do
   check ref "unique mode accepts repeated names in separate objects and agrees with Lean"
     (["null", "false", "-12.3e+2", "\"quote\\\"😀\"", "[{\"a\":1},{\"a\":2}]", "{\"a\":[],\"b\":{}}",
       "{\"b\":\"\\ud83d\\ude00\",\"a\":[true,0,{}]}"].all fun s =>
-      (opts.parse s).toOption.map Lean.Json.compress == (Lean.Json.parse s).toOption.map Lean.Json.compress)
+      match opts.parse s, Lean.Json.parse s with
+      | .ok actual, .ok expected => actual.compress == expected.compress
+      | _, _ => false)
   check ref "unique mode rejects malformed documents and trailing data"
     (["[1,]", "{\"a\":1,}", "{\"a\" 1}", "01", "[]0", "\"\\q\"", ""].all fun s =>
       match opts.parse s with | .error e => e.code == .jsonInvalid | .ok _ => false)

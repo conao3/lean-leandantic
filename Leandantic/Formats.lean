@@ -130,7 +130,7 @@ def email (s : String) : Bool := Id.run do
     a.toList.all (fun c => c.isAlphanum || c == '_' || c == '+' || c == '-')
   let okLabel := fun (a : String) => !a.isEmpty && a.length ≤ 63 &&
     !a.startsWith "-" && !a.endsWith "-" && a.toList.all (fun c => c.isAlphanum || c == '-')
-  return s.length ≤ 254 && localPart.length ≤ 64 && (localPart.splitOn ".").all okAtom &&
+  return localPart.length ≤ 64 && (localPart.splitOn ".").all okAtom &&
     labels.length ≥ 2 && labels.all okLabel
 
 /-! ### Independent arithmetic and structural specifications -/

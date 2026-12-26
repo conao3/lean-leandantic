@@ -95,8 +95,8 @@ def checkIntegerCoercion (s : String) (signed : Bool := false) : IntegerCoercion
   if s.utf8ByteSize ≤ maxCoercionDigits + (if hasMinus then 1 else 0) then
     .withinLimit
   else
-    let digits := if hasMinus then s.toList.tail else s.toList
-    if isAsciiDigitList digits then .tooManyDigits else .invalidLargeInput
+    let digits := s.drop (if hasMinus then 1 else 0)
+    if digits.all Char.isDigit then .tooManyDigits else .invalidLargeInput
 
 /-- Parse a nonempty string of ASCII digits. Signs, whitespace, underscores and
 other Unicode digits are rejected. -/

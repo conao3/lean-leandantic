@@ -104,10 +104,27 @@ def run (ref : IO.Ref Stats) : IO Unit := do
   check ref "enum: case sensitivity and deduplicated JSON Schema"
     (acceptsFormat roles "reader" && !acceptsFormat roles "Reader" &&
      roles.jsonSchema.compress == "{\"enum\":[\"reader\",\"writer\"],\"type\":\"string\"}")
+  let profileSchema := json% {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "ProfileWire", "type": "object", "additionalProperties": true,
+    "required": ["name", "timestamp"],
+    "properties": {
+      "name": {"type": "string"},
+      "offset": {"type": "integer", "default": -1},
+      "emails": {"type": "array", "default": [],
+        "items": {"anyOf": [{"type": "string"}, {"type": "null"}]}},
+      "attributes": {"type": "object", "default": {},
+        "additionalProperties": {"type": "integer", "minimum": 0}},
+      "timestamp": {"type": "string", "format": "date-time",
+        "pattern": "^(000[1-9]|00[1-9][0-9]|0[1-9][0-9]{2}|[1-9][0-9]{3})-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]Z$"},
+      "role": {"type": "string", "enum": ["reader", "writer"], "default": "reader"}
+    }
+  }
   check ref "generated type shorthand: defaults, derived Repr/BEq and exact schema"
     (match ProfileWire.validateJson "{\"name\":\"A\",\"timestamp\":\"2024-01-02T03:04:05Z\"}" with
-     | .ok p => p == p && !(reprStr p).isEmpty && p.offset == -1 && p.attributes.val.isEmpty &&
-       p.role.val == "reader" && ProfileWire.jsonSchemaString.contains "additionalProperties"
+     | .ok p => p == p && p != { p with offset := 0 } && !(reprStr p).isEmpty &&
+       p.offset == -1 && p.emails.isEmpty && p.attributes.val.isEmpty && p.role.val == "reader" &&
+       (Lean.Json.parse ProfileWire.jsonSchemaString).toOption == some profileSchema
      | .error _ => false)
   let maps := Codec.stringMap Codec.int
   check ref "maps: canonical sorted wire keys and lax decoding"
