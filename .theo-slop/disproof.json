@@ -1,0 +1,431 @@
+{
+  "stage": 2,
+  "auditor_commit": "a14ff8d39c5d7a9c716ccdcfbf55b0f5cfd6089a",
+  "base": "49a685f67dd5a87d7569fc9795253b0887126d54",
+  "summary": {
+    "survived": 4,
+    "disproved": 3,
+    "vetoed": 1
+  },
+  "workflow_actions_lock_needed": false,
+  "findings": [
+    {
+      "id": "S1",
+      "verdict": "survived",
+      "title": "Redundant email guard",
+      "location": "Leandantic/Formats.lean:126-135",
+      "evidence": "Each Unicode scalar occupies 1 to 4 UTF-8 bytes. Summing gives length <= utf8ByteSize <= 254 after the early return. No multibyte counterexample exists. Only the later whole-string conjunct is redundant. Preserve the early 5..254 byte guard, 64-character local part, 63-character labels and all syntax checks. Codec.email uses the predicate in its subtype and Examples/Advanced.lean:151 uses the codec. Retain the 4/5, 254/255, Unicode and large delimiter tests at Tests/Formats.lean:83-102. No speed claim."
+    },
+    {
+      "id": "S2",
+      "verdict": "disproved",
+      "title": "Standalone integer predicate refactor",
+      "location": "Leandantic/Codec.lean:76-99",
+      "evidence": "The bounds agree, but the classifier uses hasMinus again to skip the sign. Reusing canCoerceInteger alone still needs sign handling. Neither public function is dead. Codec.nat (Codec.lean:220) and Codec.int (Formats.lean:18) distinguish tooManyDigits from invalidLargeInput, both redacted (Tests/Formats.lean:157-173). The cap is 4096 bytes, plus one only for a signed leading minus. No behavioral fix or isolated gain justifies separate churn."
+    },
+    {
+      "id": "T1",
+      "verdict": "survived",
+      "title": "ProfileWire schema assertion",
+      "location": "Tests/Formats.lean:107-111",
+      "evidence": "The JSON object {\"additionalProperties\":false} passes the substring check despite missing all six properties and reversing the default ignore policy (DSL.lean:309,442 and JsonSchema.lean:34-35). Even a nested map can supply that key. Examples/Advanced.lean:136-145 checks instance availability. Self-equality exercises reflexivity but accepts constant true. Preserve defaults, Repr and reflexivity, distinguish offset 0 from -1 and compare the full schema structurally, including required name and timestamp and top-level additionalProperties true."
+    },
+    {
+      "id": "T2",
+      "verdict": "disproved",
+      "title": "Missing whitespace coverage",
+      "location": "Tests/JsonInput.lean:9-13",
+      "evidence": "The label overstates this fixture. Two quotes and a three-byte scalar test 5 versus 4 bytes and redaction. But Tests/Adapter.lean:35-42 requires json_too_large for \" [] \" at 2 bytes. Trimming would admit the empty list. TypeAdapter.lean:46-47 and Model.lean:83-92 both use JsonInputOptions.parse, which checks raw bytes via JsonInput.lean:10-13,104-109 and Limits.lean:35-37. The suite already detects the proposed scanner regression. Keep both tests."
+    },
+    {
+      "id": "T3",
+      "verdict": "survived",
+      "title": "False acceptance of shared parser errors",
+      "location": "Tests/JsonInput.lean:33-36",
+      "evidence": "The unique parser reuses Lean token parsers (JsonInput.lean:29-30). Shared errors are possible. Substituting \"[\" makes both parsers fail and the comparison succeed because both options are none. Require two successful parses with equal compressed values for all seven valid inputs. Keep the mixed parity check at lines 50-60, where joint failure with jsonInvalid is intentional."
+    },
+    {
+      "id": "10WH1",
+      "verdict": "vetoed",
+      "title": "Hash set for extra keys",
+      "location": "Leandantic/Model.lean:40-48",
+      "evidence": "Both strict and lax forbid paths depend on ordered errors (Tests/Models.lean:45-52). The public Model.checkExtraKeys.eq_1 explicitly exposes List.contains (api-surface.before.txt:731). A direct replacement changes its proposition and can break downstream rewrites. Model.lean:122-125,301-308 unfolds the implementation and Conditional.lean:156 consumes checkExtraKeys_ofList. Matching 4096 errors on the wide case cannot establish proof compatibility. Veto the proposed replacement."
+    },
+    {
+      "id": "10WH2",
+      "verdict": "survived",
+      "title": "Slice scan for oversized quoted integers",
+      "location": "Leandantic/Codec.lean:93-99",
+      "evidence": "Limit the change to oversized classification. After the byte gate, skipping one signed ASCII minus leaves more than 4096 bytes, so the slice cannot be empty. Char.isDigit over the remaining scalars gives the same answer as the list test. Keep unsigned minus invalid, preserve both error outcomes and retain isAsciiDigitList for asciiNat? and asciiInt?. Preserve signatures and defaults. This gain concerns classification alone."
+    },
+    {
+      "id": "CI1",
+      "verdict": "disproved",
+      "title": "Direct test binary",
+      "location": "scripts/check.sh:17-22",
+      "evidence": "Makefile builds the driver before --built. The median saving across five warm pairs is 0.133309 s, negligible beside the 36.795 s local build. No hosted job gain is established. Keep lake test, the isolated flake.nix check and the fresh consumer. The mutation job has a separate package. No measured cache benefit or workflow change."
+    }
+  ],
+  "checks": [
+    "Lean 4.35.0, lake test, 236 passed and 0 failed. No production defect confirmed.",
+    "All 1371 distinct inventory names protected, including generated declarations. Preserve the import boundary and scripts/consumer/Consumer.lean. No source or consumer edits.",
+    "Victim-Sleep Veto applied. No sleep candidates in tracked library, tests or scripts. No victim delay, test or job removal.",
+    "Lean probes confirmed the T1 counterexample and unequal offset variant, T2 redacted six-byte rejection at five bytes, and T3 joint rejection with equality true. All seven valid inputs parsed successfully in both modes.",
+    "192 classifier comparisons passed for both sign modes, lengths 0 and 4094 through 4098 of repeated 7, prefixes empty/minus/double minus/plus and suffixes empty/x/Japanese day character/fullwidth nine."
+  ],
+  "benchmarks": {
+    "method": "Native Lean 4.35.0 with leanc -O3. Repeated 10wh.md with 20 alternating AB/BA pairs starting AB per case. A is original. Report post-build ratios A/B, median and ascending rank 6 (one-sided 95% lower bound assuming independent pairs). Small case uses one extra key. Both digit inputs start with minus and one million sevens. No end-to-end claim.",
+    "results": [
+      {
+        "case_name": "Final 7",
+        "median": 1.8015,
+        "lower": 1.6883
+      },
+      {
+        "case_name": "512 keys, 4608 entries",
+        "median": 35.1995,
+        "lower": 33.2895
+      },
+      {
+        "case_name": "3 keys, 4 entries",
+        "median": 0.6469,
+        "lower": 0.5789
+      },
+      {
+        "case_name": "Final x",
+        "median": 1.8091,
+        "lower": 1.7266
+      }
+    ],
+    "pairs_ns": {
+      "7": [
+        [
+          14528872,
+          4258894
+        ],
+        [
+          7625199,
+          4007059
+        ],
+        [
+          7527263,
+          3990023
+        ],
+        [
+          7137622,
+          3990184
+        ],
+        [
+          7470017,
+          4189260
+        ],
+        [
+          7468926,
+          4440945
+        ],
+        [
+          7278242,
+          4467885
+        ],
+        [
+          8878265,
+          4032937
+        ],
+        [
+          7851957,
+          4106407
+        ],
+        [
+          7402247,
+          3914481
+        ],
+        [
+          6968751,
+          4392193
+        ],
+        [
+          6967399,
+          3989062
+        ],
+        [
+          7298762,
+          4019727
+        ],
+        [
+          6866209,
+          3994040
+        ],
+        [
+          7258984,
+          4001070
+        ],
+        [
+          7217191,
+          4274888
+        ],
+        [
+          7238432,
+          4330079
+        ],
+        [
+          7944295,
+          3992106
+        ],
+        [
+          7278642,
+          4343360
+        ],
+        [
+          7494504,
+          4085316
+        ]
+      ],
+      "Bench": [
+        [
+          6924283,
+          225025
+        ],
+        [
+          7161337,
+          211365
+        ],
+        [
+          7815672,
+          215952
+        ],
+        [
+          7859578,
+          200108
+        ],
+        [
+          7241627,
+          248149
+        ],
+        [
+          6853278,
+          212026
+        ],
+        [
+          7258633,
+          214860
+        ],
+        [
+          7567293,
+          216973
+        ],
+        [
+          7156831,
+          222401
+        ],
+        [
+          8209748,
+          198846
+        ],
+        [
+          7620471,
+          208991
+        ],
+        [
+          7376849,
+          198746
+        ],
+        [
+          7048951,
+          218896
+        ],
+        [
+          7485900,
+          195000
+        ],
+        [
+          7346283,
+          220679
+        ],
+        [
+          7422797,
+          195922
+        ],
+        [
+          7313544,
+          205886
+        ],
+        [
+          7991394,
+          196493
+        ],
+        [
+          7176620,
+          211345
+        ],
+        [
+          7416037,
+          197774
+        ]
+      ],
+      "Small": [
+        [
+          981,
+          802
+        ],
+        [
+          160,
+          371
+        ],
+        [
+          110,
+          210
+        ],
+        [
+          110,
+          191
+        ],
+        [
+          120,
+          181
+        ],
+        [
+          110,
+          180
+        ],
+        [
+          121,
+          170
+        ],
+        [
+          190,
+          171
+        ],
+        [
+          120,
+          181
+        ],
+        [
+          110,
+          180
+        ],
+        [
+          111,
+          170
+        ],
+        [
+          121,
+          180
+        ],
+        [
+          110,
+          180
+        ],
+        [
+          120,
+          171
+        ],
+        [
+          120,
+          221
+        ],
+        [
+          110,
+          190
+        ],
+        [
+          141,
+          220
+        ],
+        [
+          150,
+          191
+        ],
+        [
+          130,
+          191
+        ],
+        [
+          110,
+          210
+        ]
+      ],
+      "x": [
+        [
+          107308738,
+          4009263
+        ],
+        [
+          8719848,
+          4222520
+        ],
+        [
+          13130119,
+          4153207
+        ],
+        [
+          7745097,
+          4460705
+        ],
+        [
+          6766979,
+          3963033
+        ],
+        [
+          7125044,
+          4333876
+        ],
+        [
+          9783784,
+          6536817
+        ],
+        [
+          7293665,
+          3965747
+        ],
+        [
+          7220396,
+          4017004
+        ],
+        [
+          7694411,
+          4225755
+        ],
+        [
+          8081308,
+          4390911
+        ],
+        [
+          8491540,
+          4061290
+        ],
+        [
+          8171432,
+          4753931
+        ],
+        [
+          8096011,
+          4560193
+        ],
+        [
+          7496778,
+          4171524
+        ],
+        [
+          7108899,
+          4315568
+        ],
+        [
+          7313525,
+          4235890
+        ],
+        [
+          7826028,
+          3957956
+        ],
+        [
+          7516687,
+          4017724
+        ],
+        [
+          7744055,
+          4042382
+        ]
+      ]
+    }
+  }
+}
