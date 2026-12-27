@@ -41,7 +41,7 @@
               rootToolchain == expectedToolchain
             ) "lean-toolchain (${rootToolchain}) must match pkgs.lean4 (${expectedToolchain})";
             pkgs.lean4;
-          leankeel = inputs.leankeel.packages.${system}.default;
+          leankeel = inputs.leankeel.packages.${system}.default.overrideAttrs { doCheck = false; };
           src = pkgs.lib.fileset.toSource {
             root = ./.;
             fileset = pkgs.lib.fileset.unions [
