@@ -7,21 +7,26 @@ open Lean
 Representing it by sorted entries makes round trips structural, not just extensional. -/
 abbrev StringMap (α : Type) := {xs : List (String × α) // xs.Pairwise (fun a b => a.1 < b.1)}
 
+private theorem lt_of_compare_eq_lt {a b : String} (h : compare a b = Ordering.lt) : a < b := by
+  rw [Std.LawfulOrderLT.lt_iff]
+  exact ⟨(Std.LawfulOrderOrd.isLE_compare a b).mp (by simp [h]),
+    (Std.LawfulOrderOrd.isGE_compare_eq_false).mp (by simp [h])⟩
+
 namespace Codec
 private theorem toList_of_sorted (xs : List (String × α)) (h : xs.Pairwise (fun a b => a.1 < b.1)) :
     (Std.TreeMap.Raw.ofList xs compare).toList = xs := by
   let t := Std.TreeMap.Raw.ofList xs compare
   have wf : t.WF := Std.TreeMap.Raw.WF.ofList
   have ord : t.toList.Pairwise (fun a b => a.1 < b.1) :=
-    (Std.TreeMap.Raw.ordered_keys_toList wf).imp (fun v => compareOfLessAndEq_eq_lt.mp v)
+    (Std.TreeMap.Raw.ordered_keys_toList wf).imp (fun v => lt_of_compare_eq_lt v)
   have distinct : xs.Pairwise (fun a b => compare a.1 b.1 ≠ .eq) := h.imp fun lt eq =>
-    (String.ne_of_lt lt) (Std.LawfulEqCmp.compare_eq_iff_eq.mp eq)
+    (Std.ne_of_lt lt) (Std.LawfulEqCmp.compare_eq_iff_eq.mp eq)
   have get (k : String) (v : α) (hm : (k,v) ∈ xs) : t[k]? = some v :=
     Std.TreeMap.Raw.getElem?_ofList_of_mem Std.ReflCmp.compare_self distinct hm
   apply List.Perm.eq_of_pairwise (le := fun a b : String × α => a.1 < b.1)
-    (fun _ _ _ _ ab ba => False.elim ((String.lt_asymm ab) ba)) ord h
-  apply (List.perm_ext_iff_of_nodup (ord.imp (fun lt eq => (String.ne_of_lt lt) (congrArg Prod.fst eq)))
-    (h.imp (fun lt eq => (String.ne_of_lt lt) (congrArg Prod.fst eq)))).mpr
+    (fun _ _ _ _ ab ba => False.elim (Std.not_gt_of_lt ab ba)) ord h
+  apply (List.perm_ext_iff_of_nodup (ord.imp (fun lt eq => (Std.ne_of_lt lt) (congrArg Prod.fst eq)))
+    (h.imp (fun lt eq => (Std.ne_of_lt lt) (congrArg Prod.fst eq)))).mpr
   rintro ⟨k,v⟩
   rw [Std.TreeMap.Raw.mem_toList_iff_getElem?_eq_some wf]
   constructor
@@ -99,7 +104,7 @@ private theorem ordered_iff (xs : List (String × α)) :
         intro z hz
         rcases List.mem_cons.mp hz with rfl | hz
         · exact hxy
-        · exact String.lt_trans hxy (List.rel_of_pairwise_cons tail hz)
+        · exact Std.lt_trans hxy (List.rel_of_pairwise_cons tail hz)
       · intro hfull
         obtain ⟨h, tail⟩ := List.pairwise_cons.mp hfull
         exact ⟨h _ (by simp), tail⟩
@@ -161,7 +166,7 @@ instance : EmptyCollection (StringMap α) := ⟨empty⟩
 def ofList (xs : List (String × α)) : StringMap α :=
   ⟨(Std.TreeMap.Raw.ofList xs compare).toList, by
     have wf : (Std.TreeMap.Raw.ofList xs compare).WF := Std.TreeMap.Raw.WF.ofList
-    exact (Std.TreeMap.Raw.ordered_keys_toList wf).imp fun h => compareOfLessAndEq_eq_lt.mp h⟩
+    exact (Std.TreeMap.Raw.ordered_keys_toList wf).imp fun h => lt_of_compare_eq_lt h⟩
 
 /-- The value stored under a key, found by a linear scan. -/
 def get? (m : StringMap α) (k : String) : Option α := m.val.lookup k
@@ -187,7 +192,7 @@ theorem get?_eq_some_iff (m : StringMap α) (k : String) (v : α) :
     have ⟨head, tail⟩ := List.pairwise_cons.mp h
     by_cases hk : k = a
     · subst hk
-      have hn : (k, v) ∉ xs := fun hm => String.lt_irrefl _ (head (k, v) hm)
+      have hn : (k, v) ∉ xs := fun hm => Std.lt_irrefl (head (k, v) hm)
       simp [List.lookup, hn, eq_comm]
     · simp [List.lookup, beq_false_of_ne hk, hk, ih tail]
 

@@ -179,10 +179,8 @@ def parseDigits (cs : List Char) : Nat :=
 
 private theorem utf8ByteSize_eq_flatMap (s : String) :
     s.utf8ByteSize = (s.toList.flatMap String.utf8EncodeChar).length := by
-  have hs : s = String.ofList s.toList := String.ofList_toList.symm
-  conv => lhs; rw [hs]
-  rw [← String.size_toByteArray, String.toByteArray_ofList]
-  simp [List.utf8Encode]
+  rw [← String.size_toByteArray, ← String.utf8Encode_toList, List.utf8Encode_eq_toByteArray]
+  simp only [List.size_toByteArray]
 
 private theorem utf8EncodeChar_ascii {c : Char} (h : c.toNat ≤ 127) :
     (String.utf8EncodeChar c).length = 1 := by

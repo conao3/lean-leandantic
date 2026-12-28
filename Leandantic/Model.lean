@@ -327,8 +327,8 @@ theorem validateJsonWith_dumpJson_of (lim : JsonLimits) (a : α)
     (hlim : lim.scan (dumpJson a) = none)
     (hparse : Json.parse (dumpJson a) = .ok (dumpJsonValue a)) :
     validateJsonWith lim (dumpJson a) = .ok a := by
-  simp only [validateJsonWith, validateJson, validateParsed, JsonInputOptions.parse, JsonLimits.parse,
-    Bool.false_eq_true, ite_false, hlim, hparse, Except.mapError, validate_dumpJsonValue]
+  simp only [validateJsonWith, validateJson, validateParsed, JsonInputOptions.parse,
+    Bool.false_eq_true, ite_false, hlim, hparse, validate_dumpJsonValue]
 
 theorem validateJson_dumpJson_of (a : α)
     (hlim : ({} : JsonLimits).scan (dumpJson a) = none)

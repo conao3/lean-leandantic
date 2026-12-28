@@ -875,7 +875,7 @@ private theorem utf8ByteSize_of_ascii {s : String} (h : ∀ c ∈ s.toList, c.to
   have hs : s = String.ofList s.toList := String.ofList_toList.symm
   conv => lhs; rw [hs]
   rw [← String.size_toByteArray, String.toByteArray_ofList]
-  simp only [List.utf8Encode, List.size_toByteArray]
+  simp only [List.utf8Encode]
   have haux : ∀ (cs : List Char), (∀ c ∈ cs, c.toNat ≤ 127) →
       (cs.flatMap String.utf8EncodeChar).length = cs.length := by
     intro cs hcs

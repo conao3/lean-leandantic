@@ -6,14 +6,15 @@ open Lean
 private def invalidJson : ErrorDetail :=
   { loc := #[], code := .jsonInvalid, msg := "Invalid JSON: syntax error" }
 
-/-- Parse with resource limits, using Lean's default last-key-wins semantics. -/
+/-- Parse with resource limits through Lean's JSON parser. -/
 def JsonLimits.parse (lim : JsonLimits) (s : String) : Except ErrorDetail Json :=
   match lim.scan s with
   | some e => .error e
   | none => (Json.parse s).mapError fun _ => invalidJson
 
-/-- Text-only settings; duplicate detection is opt-in. A parsed Json object
-already collapsed any duplicate keys, so this policy must run on the text. -/
+/-- Text-only settings; duplicate rejection is opt-in (the default keeps the
+last entry for a repeated key). A parsed Json object has already collapsed any
+duplicate keys, so duplicate detection must run on the text. -/
 structure JsonInputOptions where
   limits : JsonLimits := {}
   rejectDuplicateKeys : Bool := false
@@ -26,10 +27,11 @@ private def firstErr : Option ErrorDetail → Option ErrorDetail → Option Erro
   | some e, _ => some e
   | none, e => e
 
--- Lean's normal parser inserts into a TreeMap and thus loses earlier duplicates.
--- Reuse its string/number token parsers (including Unicode escape handling).
--- Track duplicate decoded keys at each object while always parsing the full input
--- so malformed JSON never gets misreported as a duplicate-key error.
+-- Lean 4.37's parser rejects duplicate keys, so the default last-key-wins path
+-- uses this parser instead. Reuse Lean's string/number token parsers (including
+-- Unicode escape handling). Track duplicate decoded keys at each object while
+-- always parsing the full input so malformed JSON never gets misreported as a
+-- duplicate-key error.
 mutual
   private partial def value (p : Path) : Parser (Json × Option ErrorDetail) := do
     match ← peek! with
@@ -89,24 +91,38 @@ mutual
     | _ => fail "unexpected object separator"
 end
 
-private def parseUnique (s : String) : Except ErrorDetail Json :=
+private def parseResult (s : String) : Except ErrorDetail (Json × Option ErrorDetail) :=
   match Parser.run (do
     ws
     let r ← value #[]
     eof
     return r) s with
-  | .ok (_, some e) => .error e
-  | .ok (j, none) => .ok j
+  | .ok r => .ok r
   | .error _ => .error invalidJson
 
+private def parseUnique (s : String) : Except ErrorDetail Json :=
+  match parseResult s with
+  | .ok (_, some e) => .error e
+  | .ok (j, none) => .ok j
+  | .error e => .error e
+
+private def parseLax (s : String) : Except ErrorDetail Json :=
+  match parseResult s with
+  | .ok (j, _) => .ok j
+  | .error e => .error e
+
 /-- Parse one JSON value without retaining syntax-error input. The opt-in mode
-reports the first duplicate key, with the same escaped-string semantics as Lean. -/
+reports the first duplicate key, while the default path keeps the last entry
+for a repeated key. -/
 def parse (opts : JsonInputOptions) (s : String) : Except ErrorDetail Json :=
-  if opts.rejectDuplicateKeys then
-    match opts.limits.scan s with
-    | some e => .error e
-    | none => parseUnique s
-  else opts.limits.parse s
+  match opts.limits.scan s with
+  | some e => .error e
+  | none =>
+    if opts.rejectDuplicateKeys then parseUnique s
+    else
+      match Json.parse s with
+      | .ok j => .ok j
+      | .error _ => parseLax s
 
 end JsonInputOptions
 end Leandantic
